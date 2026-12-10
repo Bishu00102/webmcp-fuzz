@@ -44,7 +44,7 @@
     "build": "npm run clean && tsc -p tsconfig.json",
     "test": "npm run build && node --test --test-concurrency=1 \"test/**/*.test.mjs\"",
     "install-browser": "playwright install chromium",
-    "prepublishOnly": "npm run build"
+    "prepare": "npm run build"
   },
   "dependencies": {
     "playwright": "^1.49.0"
