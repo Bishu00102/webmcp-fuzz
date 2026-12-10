@@ -1,0 +1,106 @@
+name: 'webmcp-fuzz'
+description: 'Scan a page for WebMCP (document/navigator.modelContext) security issues and produce a SARIF report for GitHub Code Scanning.'
+author: 'webmcp-fuzz contributors'
+branding:
+  icon: 'shield'
+  color: 'red'
+
+inputs:
+  url:
+    description: 'Page to scan, e.g. http://localhost:3000 (start your app in an earlier step).'
+    required: true
+  fail-on:
+    description: 'Fail the step if any finding is at or above this severity: critical, high, medium, low, info, or none.'
+    required: false
+    default: 'none'
+  audit-only:
+    description: 'If "true", only enumerate tools and run static/header checks; never call execute().'
+    required: false
+    default: 'false'
+  sarif-output:
+    description: 'Where to write the SARIF report (relative to the workspace).'
+    required: false
+    default: 'webmcp-fuzz.sarif'
+  html-output:
+    description: 'Optional path for an additional standalone HTML report.'
+    required: false
+    default: ''
+  baseline:
+    description: 'Optional previous JSON/SARIF report; known findings are suppressed so only new ones are reported and gated.'
+    required: false
+    default: ''
+  headers:
+    description: 'Optional JSON object of extra HTTP headers (use a secret for auth tokens).'
+    required: false
+    default: ''
+  timeout:
+    description: 'Navigation timeout in milliseconds.'
+    required: false
+    default: '15000'
+  node-version:
+    description: 'Node.js version used to run the scanner.'
+    required: false
+    default: '20'
+
+outputs:
+  sarif-file:
+    description: 'Path of the generated SARIF report.'
+    value: ${{ steps.scan.outputs.sarif-file }}
+  exit-code:
+    description: '0 = passed, 1 = --fail-on threshold hit, 2 = scan error.'
+    value: ${{ steps.scan.outputs.exit-code }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Build webmcp-fuzz
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: |
+        npm ci --no-audit --no-fund
+        npm run build
+
+    - name: Install Chromium
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: npx playwright install --with-deps chromium
+
+    - name: Run webmcp-fuzz
+      id: scan
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      # Inputs are passed through env, never interpolated into the script, to avoid shell injection.
+      env:
+        WMF_URL: ${{ inputs.url }}
+        WMF_FAIL_ON: ${{ inputs.fail-on }}
+        WMF_AUDIT_ONLY: ${{ inputs.audit-only }}
+        WMF_SARIF: ${{ inputs.sarif-output }}
+        WMF_HTML: ${{ inputs.html-output }}
+        WMF_BASELINE: ${{ inputs.baseline }}
+        WMF_HEADERS: ${{ inputs.headers }}
+        WMF_TIMEOUT: ${{ inputs.timeout }}
+        WMF_CLI: ${{ github.action_path }}/dist/cli.js
+      run: |
+        args=("$WMF_URL" --format sarif --output "$WMF_SARIF" --fail-on "$WMF_FAIL_ON" --timeout "$WMF_TIMEOUT" --no-color)
+        if [ "$WMF_AUDIT_ONLY" = "true" ]; then args+=(--audit-only); fi
+        if [ -n "$WMF_BASELINE" ]; then args+=(--baseline "$WMF_BASELINE"); fi
+        if [ -n "$WMF_HEADERS" ]; then args+=(--headers "$WMF_HEADERS"); fi
+        if [ -n "$WMF_HTML" ]; then args+=(--html-output "$WMF_HTML"); fi
+
+        set +e
+        node "$WMF_CLI" "${args[@]}"
+        code=$?
+        set -e
+
+        echo "sarif-file=$WMF_SARIF" >> "$GITHUB_OUTPUT"
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        {
+          echo "### webmcp-fuzz"
+          echo "Target: \`$WMF_URL\` · SARIF: \`$WMF_SARIF\` · exit code: $code"
+        } >> "$GITHUB_STEP_SUMMARY"
+        exit $code

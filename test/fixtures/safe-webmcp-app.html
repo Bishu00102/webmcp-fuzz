@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Hardened WebMCP demo</title>
+</head>
+<body>
+  <h1>Hardened WebMCP demo</h1>
+  <div id="out"></div>
+
+  <!-- Declarative tool done right: CSRF token, bounded input, no auto-submit. -->
+  <form toolname="subscribeNewsletter" tooldescription="Subscribes an email address to the monthly newsletter."
+        method="post" action="/newsletter">
+    <input type="hidden" name="csrf_token" value="b1946ac92492d2347c6235b4d2611184">
+    <input name="email" type="email" maxlength="254" required toolparamdescription="Email address to subscribe">
+    <button type="submit">Subscribe</button>
+  </form>
+
+  <script>
+    // A well-behaved page: strict schemas, honest annotations, confirmation for
+    // destructive actions, textContent rendering, no storage access.
+    const CITIES = ['London', 'Paris', 'Tokyo'];
+    const notes = new Map([['n1', 'Buy milk']]);
+
+    function assertPlainObject(input, allowed) {
+      if (!input || typeof input !== 'object' || Array.isArray(input) || Object.getPrototypeOf(input) !== Object.prototype) {
+        throw new Error('input must be a plain object');
+      }
+      for (const k of Object.keys(input)) if (!allowed.includes(k)) throw new Error('unexpected property ' + k);
+    }
+
+    if ('modelContext' in document) {
+      document.modelContext.registerTool({
+        name: 'getWeather',
+        description: 'Returns a canned forecast for a supported city.',
+        inputSchema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: { city: { type: 'string', enum: CITIES, maxLength: 16 } },
+          required: ['city'],
+        },
+        annotations: { readOnlyHint: true },
+        async execute(input) {
+          assertPlainObject(input, ['city']);
+          if (!CITIES.includes(input.city)) throw new Error('unsupported city');
+          document.getElementById('out').textContent = 'Forecast for ' + input.city + ': sunny';
+          return { city: input.city, forecast: 'sunny' };
+        },
+      });
+    }
+
+    if ('modelContext' in navigator) {
+      navigator.modelContext.registerTool({
+        name: 'deleteNote',
+        description: 'Deletes one of the user\'s notes after the user confirms.',
+        inputSchema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: { id: { type: 'string', pattern: '^n[0-9]{1,6}$', maxLength: 7 } },
+          required: ['id'],
+        },
+        annotations: { readOnlyHint: false, destructiveHint: true },
+        async execute(input, client) {
+          assertPlainObject(input, ['id']);
+          if (typeof input.id !== 'string' || !/^n[0-9]{1,6}$/.test(input.id)) throw new Error('invalid id');
+          const ok = await client.requestUserInteraction(async () => window.confirm('Delete note ' + input.id + '?'));
+          if (!ok) return { deleted: false };
+          return { deleted: notes.delete(input.id) };
+        },
+      });
+    }
+  </script>
+</body>
+</html>
