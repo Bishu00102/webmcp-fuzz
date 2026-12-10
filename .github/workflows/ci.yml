@@ -20,5 +20,13 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      # Retried: apt mirrors occasionally fail on hosted runners.
+      - name: Install Chromium
+        shell: bash
+        run: |
+          for i in 1 2 3; do
+            npx playwright install --with-deps chromium && exit 0
+            echo "Install attempt $i failed; retrying in 15s"; sleep 15
+          done
+          exit 1
       - run: npm test
