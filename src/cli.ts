@@ -178,7 +178,16 @@ export async function main(argv: string[]): Promise<number> {
     } else if (e instanceof BrowserNotInstalledError || e instanceof BaselineError) {
       process.stderr.write(`error: ${e.message}\n`);
     } else {
-      process.stderr.write(`error: scan failed: ${(e as Error).stack || e}\n`);
+      const err = e as Error;
+      const msg = String(err?.message ?? e);
+      const net = /net::(ERR_[A-Z_]+)/.exec(msg);
+      if (net) {
+        process.stderr.write(`error: could not load ${positionals[0]} (${net[1]}). Check the URL and that the site is reachable.\n`);
+      } else if (/Timeout \d+ms exceeded/.test(msg)) {
+        process.stderr.write(`error: ${positionals[0]} did not finish loading in time. Try a larger --timeout.\n`);
+      } else {
+        process.stderr.write(`error: scan failed: ${process.env.WEBMCP_FUZZ_DEBUG ? err?.stack || msg : msg.split('\n')[0]}\n`);
+      }
     }
     return 2;
   }

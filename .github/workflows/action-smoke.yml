@@ -1,0 +1,44 @@
+# Runs the published composite action the same way a user's workflow would.
+name: Action smoke test
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  vulnerable-page-fails:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Serve test pages
+        run: |
+          node -e "import('./test/helpers/server.mjs').then(async m => { const s = await m.startFixtureServer(); console.log(s.url); require('fs').writeFileSync('url.txt', s.url); setInterval(()=>{}, 1e9); })" &
+          for i in $(seq 1 30); do [ -s url.txt ] && break; sleep 1; done
+          echo "BASE=$(cat url.txt)" >> "$GITHUB_ENV"
+      - name: Scan vulnerable page (expected to fail)
+        id: scan
+        continue-on-error: true
+        uses: ./
+        with:
+          url: ${{ env.BASE }}/vulnerable
+          fail-on: high
+          html-output: webmcp-report.html
+      - name: Assert the action failed and wrote reports
+        run: |
+          test "${{ steps.scan.outcome }}" = "failure"
+          test "${{ steps.scan.outputs.exit-code }}" = "1"
+          test -s webmcp-fuzz.sarif
+          test -s webmcp-report.html
+          grep -q WMCP-XSS-001 webmcp-fuzz.sarif
+      - name: Scan safe page (expected to pass)
+        uses: ./
+        with:
+          url: ${{ env.BASE }}/safe
+          fail-on: low
+          sarif-output: safe.sarif

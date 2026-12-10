@@ -29,11 +29,15 @@ export function checkHeaders(headers: Record<string, string>, toolCount: number)
   const directives = pp ? parsePermissionsPolicy(pp) : new Map<string, string>();
   const found = TOOL_DIRECTIVES.find((d) => directives.has(d));
   if (!found) {
-    findings.push(
-      makeFinding('WMCP-POL-001', {
-        evidence: pp ? `Permissions-Policy: ${pp}` : 'Permissions-Policy header absent',
-      }),
-    );
+    const f = makeFinding('WMCP-POL-001', {
+      evidence: pp ? `Permissions-Policy: ${pp}` : 'Permissions-Policy header absent',
+    });
+    // A page that exposes no tools is only a hardening opportunity, not a risk worth failing CI on.
+    if (toolCount === 0) {
+      f.severity = 'INFO';
+      f.description += ' No tools were registered on this page, so this is a hardening recommendation only.';
+    }
+    findings.push(f);
   } else {
     const allow = directives.get(found) ?? '';
     if (/(^|[\s(])\*([\s)]|$)/.test(allow)) {

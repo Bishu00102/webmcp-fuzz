@@ -73,6 +73,9 @@ describe('payload generation', () => {
 describe('static checks', () => {
   test('Permissions-Policy parsing', () => {
     assert.deepEqual(checkHeaders({}, 1).map((f) => f.ruleId), ['WMCP-POL-001', 'WMCP-POL-003']);
+    assert.equal(checkHeaders({}, 1)[0].severity, 'MEDIUM');
+    // Pages with no tools get a hardening tip only, so they never fail --fail-on low.
+    assert.deepEqual(checkHeaders({}, 0).map((f) => [f.ruleId, f.severity]), [['WMCP-POL-001', 'INFO']]);
     assert.deepEqual(checkHeaders({ 'Permissions-Policy': 'tools=*', 'content-security-policy': 'x' }, 1).map((f) => f.ruleId), ['WMCP-POL-002']);
     assert.deepEqual(checkHeaders({ 'permissions-policy': 'camera=(), tools=(self)', 'content-security-policy': 'x' }, 1), []);
   });
