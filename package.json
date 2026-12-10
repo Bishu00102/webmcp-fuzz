@@ -37,12 +37,12 @@
     "LICENSE"
   ],
   "engines": {
-    "node": ">=18.17"
+    "node": ">=20"
   },
   "scripts": {
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
     "build": "npm run clean && tsc -p tsconfig.json",
-    "test": "npm run build && node --test --test-concurrency=1 \"test/**/*.test.mjs\"",
+    "test": "npm run build && node --test --test-concurrency=1 test/unit.test.mjs test/integration.test.mjs",
     "install-browser": "playwright install chromium",
     "prepare": "npm run build"
   },

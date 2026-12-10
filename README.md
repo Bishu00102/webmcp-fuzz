@@ -69,7 +69,7 @@ npm install --save-dev webmcp-fuzz
 npx playwright install chromium   # first run only: downloads the headless browser
 ```
 
-Requires Node.js 18.17 or later. If Chromium is missing, the CLI prints the exact install command and exits with code `2`.
+Requires Node.js 20 or later. If Chromium is missing, the CLI prints the exact install command and exits with code `2`.
 
 ## CLI usage
 
