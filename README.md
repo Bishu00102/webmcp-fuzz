@@ -1,12 +1,33 @@
 # webmcp-fuzz
 
+[![npm version](https://img.shields.io/npm/v/webmcp-fuzz?color=cb3837&logo=npm)](https://www.npmjs.com/package/webmcp-fuzz)
+[![CI](https://github.com/Bishu00102/webmcp-fuzz/actions/workflows/ci.yml/badge.svg)](https://github.com/Bishu00102/webmcp-fuzz/actions/workflows/ci.yml)
+[![GitHub Marketplace](https://img.shields.io/badge/Marketplace-webmcp--fuzz-2ea44f?logo=github)](https://github.com/marketplace/actions/webmcp-fuzz)
+[![SARIF 2.1.0](https://img.shields.io/badge/output-SARIF%202.1.0-blue)](#github-actions--code-scanning)
+[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
+[![GitHub stars](https://img.shields.io/github/stars/Bishu00102/webmcp-fuzz?style=social)](https://github.com/Bishu00102/webmcp-fuzz/stargazers)
+
 **A security fuzzer and dynamic vulnerability scanner for the WebMCP API (`document.modelContext` / `navigator.modelContext`).**
 
 `webmcp-fuzz` opens your page in headless Chromium and hooks the WebMCP API before any page script runs. It lists every tool the page exposes to browser AI agents, both imperative (`registerTool()` / `provideContext()`) and declarative (`<form toolname>`). It audits their metadata, schemas and the page's HTTP security headers, detects tools being overwritten by other scripts, then fuzzes each `execute()` handler with schema-aware attack payloads. It reports DOM XSS, token leaks, SSRF, prompt injection, tool clobbering, prototype pollution and missing authorization controls, each with a copy-paste fix. Output is a terminal table, JSON, SARIF 2.1.0 or a standalone HTML report.
 
 ```bash
-npx webmcp-fuzz https://app.example.com
+npx playwright install chromium   # once
+npx webmcp-fuzz https://staging.your-app.example
 ```
+
+<p align="center">
+  <img src="docs/images/terminal.png" alt="webmcp-fuzz terminal output: 7 WebMCP tools discovered, a third-party script overwriting a tool, and 31 findings including DOM XSS, SSRF, prompt injection and token leaks" width="900">
+</p>
+
+**Shareable HTML report** (`--format html` or `--html-output report.html`), with dark and light themes:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/report-dark.png">
+  <img src="docs/images/report-light.png" alt="webmcp-fuzz HTML report: severity summary cards and a table of discovered tools with their API, parameters, origin and worst finding" width="900">
+</picture>
+
+<sub>Screenshots come from scanning the intentionally vulnerable test page in <a href="test/fixtures/vulnerable-webmcp-app.html"><code>test/fixtures</code></a>.</sub>
 
 ---
 
