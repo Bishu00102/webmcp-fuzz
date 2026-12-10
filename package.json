@@ -1,6 +1,6 @@
 {
   "name": "webmcp-fuzz",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Security fuzzer and dynamic vulnerability scanner for the WebMCP API (document.modelContext / navigator.modelContext / declarative forms).",
   "keywords": [
     "webmcp",
