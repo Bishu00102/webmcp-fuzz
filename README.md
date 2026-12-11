@@ -617,6 +617,11 @@ The tests cover:
 
 Only scan applications you own or are explicitly authorised to test, such as your own staging environments or in-scope bug bounty targets. The default passive mode executes nothing. `--active` executes read-only and unclassified tools. `--allow-state-changes` executes tools that change state; use it only against disposable test data.
 
+## Related projects
+
+- [Agent Trap](https://agent-trap.agent-trap.workers.dev) ([source](https://github.com/Bishu00102/agent-trap)): send your AI browser agent to a page full of hidden traps and see what it leaks, clicks and submits.
+- [agent-browser-firewall](https://github.com/Bishu00102/agent-browser-firewall): a local egress firewall that stops browser agents from acting on hidden instructions.
+
 ## License
 
 [MIT](LICENSE)
