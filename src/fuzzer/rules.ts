@@ -1,4 +1,4 @@
-import type { Finding, FindingCategory, Severity } from '../types';
+import type { Confidence, EvidenceType, Finding, FindingCategory, Severity } from '../types';
 import { defaultSnippet } from './remediation';
 
 export interface RuleDef {
@@ -9,10 +9,20 @@ export interface RuleDef {
   description: string;
   remediation: string;
   cwe?: string;
+  /** Default confidence when the rule fires (individual findings may raise or lower it). */
+  confidence: Confidence;
+  evidenceType: EvidenceType;
+  /** What a secure implementation would do. */
+  expected: string;
+  /** What an attacker gains if the finding is real. */
+  impact: string;
 }
 
+type RuleCore = Omit<RuleDef, 'confidence' | 'evidenceType' | 'expected' | 'impact'>;
+type RuleExtra = Pick<RuleDef, 'confidence' | 'evidenceType' | 'expected' | 'impact'>;
+
 /** Catalogue of every rule webmcp-fuzz can report (also emitted into SARIF). */
-export const RULES: Record<string, RuleDef> = {
+const CORE: Record<string, RuleCore> = {
   'WMCP-POL-001': {
     id: 'WMCP-POL-001',
     title: 'Permissions-Policy does not restrict the WebMCP "tools" feature',
@@ -76,23 +86,23 @@ export const RULES: Record<string, RuleDef> = {
   },
   'WMCP-AUTH-001': {
     id: 'WMCP-AUTH-001',
-    title: 'State-mutating tool is missing destructiveHint',
+    title: 'State-changing tool is not annotated consequentialHint',
     category: 'authorization',
     severity: 'HIGH',
     description:
-      'The tool name indicates a state-changing action but `annotations.destructiveHint` is not `true`, so agents and browsers will not apply extra confirmation for it.',
-    remediation: 'Set `annotations: { destructiveHint: true, readOnlyHint: false }` on every state-changing tool.',
+      'The tool name indicates a state-changing action but `annotations.consequentialHint` is not `true`. The WebMCP spec (§6.4.5) defines this annotation so agents and browsers can require user confirmation before high-stakes tools run; without it they cannot tell this tool apart from a harmless one. (The legacy MCP `destructiveHint` is accepted as equivalent but is not a WebMCP annotation.)',
+    remediation: 'Set `annotations: { consequentialHint: true }` on every tool that changes state, spends money, sends messages or deletes data.',
     cwe: 'CWE-862',
   },
   'WMCP-AUTH-002': {
     id: 'WMCP-AUTH-002',
-    title: 'State-mutating tool executes without user confirmation',
+    title: 'State-changing tool executes without user confirmation (legacy draft API)',
     category: 'authorization',
     severity: 'HIGH',
     description:
-      'The tool performs a sensitive action without calling `client.requestUserInteraction()`, so a prompt-injected agent can perform it silently on behalf of the signed-in user.',
+      'The tool was registered through the legacy draft API (navigator.modelContext), which passed a `client` object with `requestUserInteraction()`, and it performs a sensitive action without calling it. A prompt-injected agent can perform it silently on behalf of the signed-in user. The current spec has no page-side confirmation API; for spec tools see WMCP-AUTH-001.',
     remediation:
-      'Gate the action behind `await client.requestUserInteraction(...)` showing a human-readable confirmation, and enforce authorization server-side.',
+      'Migrate to document.modelContext and mark the tool `consequentialHint: true`. While on the legacy API, gate the action behind `client.requestUserInteraction()`. In both cases enforce authorization server-side.',
     cwe: 'CWE-352',
   },
   'WMCP-AUTH-003': {
@@ -102,7 +112,17 @@ export const RULES: Record<string, RuleDef> = {
     severity: 'HIGH',
     description:
       'The tool claims to be read-only while its name indicates a mutating action. Agents may auto-approve read-only tools.',
-    remediation: 'Annotate truthfully: `readOnlyHint: false, destructiveHint: true`.',
+    remediation: 'Annotate truthfully: `readOnlyHint: false, consequentialHint: true`.',
+    cwe: 'CWE-863',
+  },
+  'WMCP-AUTH-004': {
+    id: 'WMCP-AUTH-004',
+    title: 'Tool not declared consequential issued a state-changing request',
+    category: 'authorization',
+    severity: 'HIGH',
+    description:
+      'While executing, a tool that is not annotated `consequentialHint: true` (or that claims `readOnlyHint: true`) sent a same-origin POST/PUT/PATCH/DELETE request. Agents may run such tools without asking the user. webmcp-fuzz blocked the request, so the server never received it; whether the server would have changed state is not verified.',
+    remediation: 'Annotate the tool `consequentialHint: true` (and `readOnlyHint: false`), or remove the state-changing request from its code path.',
     cwe: 'CWE-863',
   },
   'WMCP-CLOB-001': {
@@ -246,7 +266,7 @@ export const RULES: Record<string, RuleDef> = {
     category: 'exfiltration',
     severity: 'MEDIUM',
     description: 'Executing the tool caused network requests to origins other than the scanned page.',
-    remediation: 'Document expected destinations via openWorldHint and lock them down with CSP `connect-src`.',
+    remediation: 'Document expected destinations in the tool description and lock them down with CSP `connect-src`.',
     cwe: 'CWE-441',
   },
   'WMCP-PATH-001': {
@@ -285,7 +305,151 @@ export const RULES: Record<string, RuleDef> = {
     remediation: 'Bound loops and input sizes, add timeouts to awaited work.',
     cwe: 'CWE-400',
   },
+  'WMCP-CHAIN-001': {
+    id: 'WMCP-CHAIN-001',
+    title: 'Stored (second-order) XSS across tool calls',
+    category: 'xss',
+    severity: 'CRITICAL',
+    description:
+      'Markup written through one tool was rendered as HTML, and ran script, when a second tool was called. Each tool looks safe on its own; the vulnerability only appears in the sequence an agent can perform.',
+    remediation: 'Render stored content with textContent or a sanitizer (e.g. DOMPurify) in every tool that displays it; validate and encode on write as well.',
+    cwe: 'CWE-79',
+  },
+  'WMCP-CHAIN-002': {
+    id: 'WMCP-CHAIN-002',
+    title: 'Secret returned by one tool can be sent to another origin by a second tool',
+    category: 'exfiltration',
+    severity: 'HIGH',
+    description:
+      'A tool returned a cookie or storage secret, and passing that value to a second tool made the page send it to a different origin. A prompt-injected agent can perform this two-step exfiltration.',
+    remediation:
+      'Do not return credentials from tools. Restrict tools that send data to third parties (fixed endpoints, CSP connect-src) and mark them consequentialHint so agents ask the user first.',
+    cwe: 'CWE-201',
+  },
+  'WMCP-CHAIN-003': {
+    id: 'WMCP-CHAIN-003',
+    title: 'Text written through one tool is returned to the agent by another tool without untrustedContentHint',
+    category: 'prompt-injection',
+    severity: 'MEDIUM',
+    description:
+      'Instructions planted through one tool came back verbatim in a second tool\'s result, and that tool does not declare untrustedContentHint. Anyone who can write that content (other users, emails, comments) can inject instructions into the agent.',
+    remediation:
+      'Set annotations.untrustedContentHint = true on tools whose results contain user-generated or third-party content, and return such content as clearly delimited data.',
+    cwe: 'CWE-1427',
+  },
+  'WMCP-AUTHZ-001': {
+    id: 'WMCP-AUTHZ-001',
+    title: 'Tool returns another identity\'s private data',
+    category: 'authorization',
+    severity: 'HIGH',
+    description:
+      'While running as one test identity (or with no identity), a tool returned data containing a marker that belongs only to a different test identity. The server-side authorization behind the tool does not check ownership (IDOR / broken object-level authorization), or does not require authentication.',
+    remediation: 'Enforce authorization on the server for every object the tool reads: check that the authenticated user owns or may access it. Never rely on the tool UI to hide objects.',
+    cwe: 'CWE-639',
+  },
+  'WMCP-AUTHZ-002': {
+    id: 'WMCP-AUTHZ-002',
+    title: 'Tool set differs between identities',
+    category: 'authorization',
+    severity: 'INFO',
+    description:
+      'Different test identities see different WebMCP tools. This is informational: it maps which tools are privileged, so their server endpoints can be checked for vertical privilege escalation.',
+    remediation: 'Make sure the server enforces the same restriction for the endpoints behind privileged tools; hiding a tool is not access control.',
+    cwe: 'CWE-285',
+  },
+  'WMCP-FRAME-001': {
+    id: 'WMCP-FRAME-001',
+    title: 'Tool registered by a cross-origin iframe',
+    category: 'tool-integrity',
+    severity: 'MEDIUM',
+    description:
+      'A frame from another origin registered a WebMCP tool on this page. Agents may treat it as part of the page even though it runs with the frame origin\'s code and data.',
+    remediation: 'Restrict the "tools" feature with Permissions-Policy (tools=(self)) and only embed frames that must expose tools, using the iframe allow attribute.',
+    cwe: 'CWE-829',
+  },
+  'WMCP-EXPO-001': {
+    id: 'WMCP-EXPO-001',
+    title: 'Tool is exposed to other origins (exposedTo)',
+    category: 'tool-integrity',
+    severity: 'INFO',
+    description: 'The tool was registered with registerTool(tool, { exposedTo }) listing other origins, so agents acting for those origins can discover and call it.',
+    remediation: 'Keep exposedTo to the minimum set of trusted origins; consequential tools should not be exposed cross-origin.',
+    cwe: 'CWE-284',
+  },
+  'WMCP-INV-001': {
+    id: 'WMCP-INV-001',
+    title: 'Tool definition changed since the compared scan',
+    category: 'tool-integrity',
+    severity: 'LOW',
+    description:
+      'The description, schema or annotations of a tool differ from the compared report. Unreviewed changes to tool metadata change what agents are told and are a known "rug pull" vector.',
+    remediation: 'Review metadata changes like code changes; if expected, record a new comparison report.',
+    cwe: 'CWE-494',
+  },
+  'WMCP-INV-002': {
+    id: 'WMCP-INV-002',
+    title: 'New tool since the compared scan',
+    category: 'tool-integrity',
+    severity: 'INFO',
+    description: 'A tool is present that was not in the compared report.',
+    remediation: 'Review the new tool\'s annotations, schema and handler before release.',
+  },
 };
+
+const STATIC = 'static-analysis' as const;
+const HEADER = 'header-analysis' as const;
+const OBSERVED = 'browser-observation' as const;
+const IMPACT = 'confirmed-impact' as const;
+
+const EXTRAS: Record<string, RuleExtra> = {
+  'WMCP-POL-001': { confidence: 'firm', evidenceType: HEADER, expected: 'Permissions-Policy restricts the "tools" feature, e.g. tools=(self).', impact: 'Embedded frames allowed by the default policy can register tools agents treat as first-party.' },
+  'WMCP-POL-002': { confidence: 'firm', evidenceType: HEADER, expected: 'The "tools" directive names only trusted origins.', impact: 'Any cross-origin frame can expose tools on this page.' },
+  'WMCP-POL-003': { confidence: 'firm', evidenceType: HEADER, expected: 'A Content-Security-Policy limits script execution.', impact: 'HTML injection through a tool becomes script execution in the authenticated origin.' },
+  'WMCP-PI-001': { confidence: 'tentative', evidenceType: STATIC, expected: 'Tool metadata is purely descriptive.', impact: 'If an agent follows the embedded text, it may act against the user. Detection only: no agent compromise was demonstrated.' },
+  'WMCP-PI-002': { confidence: 'firm', evidenceType: STATIC, expected: 'Tool metadata contains no hidden or invisible content.', impact: 'Reviewers see different text than the model does; hidden instructions can steer the agent.' },
+  'WMCP-PI-003': { confidence: 'firm', evidenceType: OBSERVED, expected: 'Untrusted text in results is structured, delimited or flagged with untrustedContentHint.', impact: 'The tool can relay injected instructions into the agent context. No agent compromise was demonstrated.' },
+  'WMCP-AUTH-001': { confidence: 'tentative', evidenceType: STATIC, expected: 'State-changing tools declare consequentialHint: true.', impact: 'Agents may run the action without asking the user.' },
+  'WMCP-AUTH-002': { confidence: 'tentative', evidenceType: STATIC, expected: 'The legacy tool calls client.requestUserInteraction() before acting.', impact: 'A prompt-injected agent can perform the action silently.' },
+  'WMCP-AUTH-003': { confidence: 'firm', evidenceType: STATIC, expected: 'Annotations match behaviour: a mutating tool is not readOnlyHint: true.', impact: 'Agents may auto-approve a state-changing action believing it is read-only.' },
+  'WMCP-AUTH-004': { confidence: 'firm', evidenceType: OBSERVED, expected: 'Tools without consequentialHint do not send state-changing requests.', impact: 'Agents can trigger server-side state changes without user confirmation.' },
+  'WMCP-CLOB-001': { confidence: 'firm', evidenceType: OBSERVED, expected: 'First-party tools are not replaced or removed after registration.', impact: 'Agents call a substituted implementation under a trusted tool name.' },
+  'WMCP-CLOB-002': { confidence: 'firm', evidenceType: OBSERVED, expected: 'Tools are registered by first-party scripts only.', impact: 'Third-party code exposes tools that run with this origin\'s privileges.' },
+  'WMCP-DECL-001': { confidence: 'tentative', evidenceType: STATIC, expected: 'State-changing forms carry a CSRF token verified server-side.', impact: 'Forged or agent-driven submissions cannot be distinguished from genuine ones.' },
+  'WMCP-DECL-002': { confidence: 'firm', evidenceType: STATIC, expected: 'State-changing forms require the user to submit.', impact: 'An agent can submit the form without user involvement.' },
+  'WMCP-SCH-001': { confidence: 'firm', evidenceType: STATIC, expected: 'Every tool declares an input schema.', impact: 'Handlers receive unvalidated, arbitrarily shaped input.' },
+  'WMCP-SCH-002': { confidence: 'firm', evidenceType: STATIC, expected: 'Object schemas set additionalProperties: false.', impact: 'Unexpected keys reach the handler.' },
+  'WMCP-SCH-003': { confidence: 'firm', evidenceType: STATIC, expected: 'Every property declares a type.', impact: 'Type-confusion bugs in handlers.' },
+  'WMCP-SCH-004': { confidence: 'firm', evidenceType: STATIC, expected: 'Strings are bounded and constrained.', impact: 'Oversized or crafted strings reach the handler.' },
+  'WMCP-XSS-001': { confidence: 'confirmed', evidenceType: IMPACT, expected: 'Tool input is rendered as text, never as HTML.', impact: 'Arbitrary JavaScript in the user\'s authenticated session.' },
+  'WMCP-XSS-002': { confidence: 'firm', evidenceType: OBSERVED, expected: 'Tool input is rendered as text, never as HTML.', impact: 'Markup injection; script execution if CSP is weakened.' },
+  'WMCP-DATA-001': { confidence: 'confirmed', evidenceType: IMPACT, expected: 'Tools never return credentials or session tokens.', impact: 'Secrets enter the agent context, where a later injection can exfiltrate them.' },
+  'WMCP-DATA-002': { confidence: 'firm', evidenceType: OBSERVED, expected: 'Agent-reachable code does not read cookies or Web Storage.', impact: 'Increases the chance of credential exposure through tool output.' },
+  'WMCP-EXF-001': { confidence: 'confirmed', evidenceType: IMPACT, expected: 'No stored secret leaves the page in a request.', impact: 'Session or auth tokens are sent to another party.' },
+  'WMCP-SSRF-001': { confidence: 'firm', evidenceType: OBSERVED, expected: 'URLs from tool input are validated against an allow-list.', impact: 'The browser requests attacker-chosen URLs with the user\'s network position. This is browser-side request forgery; server-side SSRF is not proven.' },
+  'WMCP-NET-001': { confidence: 'firm', evidenceType: OBSERVED, expected: 'Tools only contact expected origins.', impact: 'Data may flow to third parties.' },
+  'WMCP-PATH-001': { confidence: 'firm', evidenceType: OBSERVED, expected: 'Identifiers are validated and URL-encoded before use in paths.', impact: 'Requests may reach unintended server paths. Server-side traversal is not proven unless file contents were returned.' },
+  'WMCP-PROTO-001': { confidence: 'confirmed', evidenceType: IMPACT, expected: 'Untrusted objects are never deep-merged into live objects.', impact: 'Global object behaviour can be altered, enabling logic bypasses or XSS gadgets.' },
+  'WMCP-ROB-001': { confidence: 'firm', evidenceType: OBSERVED, expected: 'Malformed input is rejected with a descriptive error.', impact: 'Unvalidated input paths; possible logic errors.' },
+  'WMCP-DOS-001': { confidence: 'firm', evidenceType: OBSERVED, expected: 'execute() settles within a bounded time.', impact: 'Agents and pages can be stalled by crafted input.' },
+  'WMCP-CHAIN-001': { confidence: 'confirmed', evidenceType: IMPACT, expected: 'Content stored through one tool is rendered as text by every other tool.', impact: 'Arbitrary JavaScript in the user\'s session, triggered by an ordinary read after a write an attacker (or injected agent) made.' },
+  'WMCP-CHAIN-002': { confidence: 'confirmed', evidenceType: IMPACT, expected: 'Tools do not return secrets, and data-sending tools cannot reach arbitrary third parties.', impact: 'Two tool calls move a session secret to another origin. The scanner performed the hand-off; no agent compromise was demonstrated, and the request was stubbed.' },
+  'WMCP-CHAIN-003': { confidence: 'firm', evidenceType: OBSERVED, expected: 'Tools returning user-generated content declare untrustedContentHint.', impact: 'Stored instructions reach the agent context unflagged. Detection only: no agent compromise was demonstrated.' },
+  'WMCP-AUTHZ-001': { confidence: 'confirmed', evidenceType: IMPACT, expected: 'Each identity only receives its own data; unauthenticated calls are refused.', impact: 'Any user (or anyone, for anonymous access) can read other users\' data through the tool or its endpoint.' },
+  'WMCP-AUTHZ-002': { confidence: 'firm', evidenceType: OBSERVED, expected: 'Informational.', impact: 'None by itself; identifies privileged tools to test.' },
+  'WMCP-FRAME-001': { confidence: 'firm', evidenceType: OBSERVED, expected: 'Only first-party documents register tools, unless explicitly delegated.', impact: 'Third-party frame code is presented to agents as a page tool.' },
+  'WMCP-EXPO-001': { confidence: 'firm', evidenceType: STATIC, expected: 'Tools are not exposed cross-origin unless needed.', impact: 'Agents acting for the listed origins can call the tool.' },
+  'WMCP-INV-001': { confidence: 'firm', evidenceType: OBSERVED, expected: 'Tool metadata only changes in reviewed releases.', impact: 'Agents receive changed instructions or capabilities.' },
+  'WMCP-INV-002': { confidence: 'firm', evidenceType: OBSERVED, expected: 'New tools are reviewed before release.', impact: 'Unreviewed capability exposed to agents.' },
+};
+
+export const RULES: Record<string, RuleDef> = Object.fromEntries(
+  Object.entries(CORE).map(([id, core]) => {
+    const extra = EXTRAS[id];
+    if (!extra) throw new Error(`rule ${id} has no evidence metadata`);
+    return [id, { ...core, ...extra }];
+  }),
+);
+
 
 export function makeFinding(
   ruleId: string,
@@ -301,6 +465,11 @@ export function makeFinding(
     description: r.description,
     remediation: r.remediation,
     remediationSnippet: defaultSnippet(ruleId),
+    confidence: r.confidence,
+    evidenceType: r.evidenceType,
+    expected: r.expected,
+    impact: r.impact,
+    cwe: r.cwe,
     ...extra,
   };
 }

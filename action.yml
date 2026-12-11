@@ -1,5 +1,5 @@
 name: 'webmcp-fuzz'
-description: 'Scan a page for WebMCP (document/navigator.modelContext) security issues and produce a SARIF report for GitHub Code Scanning.'
+description: 'Scan a page for WebMCP (document.modelContext) security issues and produce a SARIF report for GitHub Code Scanning.'
 author: 'webmcp-fuzz contributors'
 branding:
   icon: 'shield'
@@ -7,14 +7,47 @@ branding:
 
 inputs:
   url:
-    description: 'Page to scan, e.g. http://localhost:3000 (start your app in an earlier step).'
-    required: true
+    description: 'Page to scan, e.g. http://localhost:3000 (start your app in an earlier step). Optional when the config file sets "url".'
+    required: false
+    default: ''
+  config:
+    description: 'Optional webmcp-fuzz config file (JSON). Inputs given here override it. Use ${ENV} references in the file for secrets.'
+    required: false
+    default: ''
   fail-on:
     description: 'Fail the step if any finding is at or above this severity: critical, high, medium, low, info, or none.'
     required: false
     default: 'none'
+  active:
+    description: 'If "true", fuzz execute() of read-only and unclassified tools (requests to other origins are stubbed; same-origin writes are blocked). Default is a passive audit that never calls execute().'
+    required: false
+    default: 'false'
+  allow-state-changes:
+    description: 'If "true" (with active), also execute consequential tools and let their requests through. Only allowed on loopback, *.localhost or *.test hosts unless confirm-target is set.'
+    required: false
+    default: 'false'
+  confirm-target:
+    description: 'Host name of a non-local test system you are authorized to modify; required for allow-state-changes on such hosts.'
+    required: false
+    default: ''
+  chains:
+    description: 'If "true" (with active), run multi-tool attack chains.'
+    required: false
+    default: 'false'
+  compare:
+    description: 'Optional previous JSON report: report added, removed and changed tools (WMCP-INV-*).'
+    required: false
+    default: ''
+  seed:
+    description: 'Mutation seed for reproducible active scans.'
+    required: false
+    default: ''
+  job-summary:
+    description: 'If "true", append the Markdown report to the job summary.'
+    required: false
+    default: 'true'
   audit-only:
-    description: 'If "true", only enumerate tools and run static/header checks; never call execute().'
+    description: 'Deprecated: passive audit is now the default.'
     required: false
     default: 'false'
   sarif-output:
@@ -79,15 +112,33 @@ runs:
         WMF_URL: ${{ inputs.url }}
         WMF_FAIL_ON: ${{ inputs.fail-on }}
         WMF_AUDIT_ONLY: ${{ inputs.audit-only }}
+        WMF_ACTIVE: ${{ inputs.active }}
+        WMF_ALLOW_STATE: ${{ inputs.allow-state-changes }}
+        WMF_CONFIRM_TARGET: ${{ inputs.confirm-target }}
         WMF_SARIF: ${{ inputs.sarif-output }}
         WMF_HTML: ${{ inputs.html-output }}
         WMF_BASELINE: ${{ inputs.baseline }}
         WMF_HEADERS: ${{ inputs.headers }}
         WMF_TIMEOUT: ${{ inputs.timeout }}
+        WMF_CONFIG: ${{ inputs.config }}
+        WMF_CHAINS: ${{ inputs.chains }}
+        WMF_COMPARE: ${{ inputs.compare }}
+        WMF_SEED: ${{ inputs.seed }}
+        WMF_SUMMARY: ${{ inputs.job-summary }}
         WMF_CLI: ${{ github.action_path }}/dist/cli.js
       run: |
-        args=("$WMF_URL" --format sarif --output "$WMF_SARIF" --fail-on "$WMF_FAIL_ON" --timeout "$WMF_TIMEOUT" --no-color)
+        args=(--format sarif --output "$WMF_SARIF" --fail-on "$WMF_FAIL_ON" --timeout "$WMF_TIMEOUT" --no-color)
+        if [ -n "$WMF_URL" ]; then args=("$WMF_URL" "${args[@]}"); fi
+        if [ -n "$WMF_CONFIG" ]; then args+=(--config "$WMF_CONFIG"); fi
+        if [ "$WMF_CHAINS" = "true" ]; then args+=(--chains); fi
+        if [ -n "$WMF_COMPARE" ]; then args+=(--compare "$WMF_COMPARE"); fi
+        if [ -n "$WMF_SEED" ]; then args+=(--seed "$WMF_SEED"); fi
+        md="$RUNNER_TEMP/webmcp-fuzz-summary.md"
+        if [ "$WMF_SUMMARY" = "true" ]; then args+=(--markdown-output "$md"); fi
         if [ "$WMF_AUDIT_ONLY" = "true" ]; then args+=(--audit-only); fi
+        if [ "$WMF_ACTIVE" = "true" ]; then args+=(--active); fi
+        if [ "$WMF_ALLOW_STATE" = "true" ]; then args+=(--allow-state-changes); fi
+        if [ -n "$WMF_CONFIRM_TARGET" ]; then args+=(--confirm-target "$WMF_CONFIRM_TARGET"); fi
         if [ -n "$WMF_BASELINE" ]; then args+=(--baseline "$WMF_BASELINE"); fi
         if [ -n "$WMF_HEADERS" ]; then args+=(--headers "$WMF_HEADERS"); fi
         if [ -n "$WMF_HTML" ]; then args+=(--html-output "$WMF_HTML"); fi
@@ -101,6 +152,11 @@ runs:
         echo "exit-code=$code" >> "$GITHUB_OUTPUT"
         {
           echo "### webmcp-fuzz"
-          echo "Target: \`$WMF_URL\` · SARIF: \`$WMF_SARIF\` · exit code: $code"
+          echo "SARIF: \`$WMF_SARIF\` · exit code: $code"
+          if [ "$WMF_SUMMARY" = "true" ] && [ -s "$md" ]; then
+            echo
+            # Job summaries are limited to 1 MiB.
+            head -c 900000 "$md"
+          fi
         } >> "$GITHUB_STEP_SUMMARY"
         exit $code

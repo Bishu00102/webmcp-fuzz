@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Billing (authorization fixture)</title>
+</head>
+<body>
+  <h1>Billing</h1>
+  <script>
+    // Tools call the server with the browser's session cookie. The test server serves
+    // this page twice: /authz uses /api/v (no ownership or authentication checks on
+    // single invoices) and /authz-safe uses /api/s (both checks).
+    const API = '__API__';
+    const mc = document.modelContext;
+    const getJson = async (url) => {
+      const r = await fetch(url, { credentials: 'same-origin' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    };
+    (async () => {
+      let me = null;
+      try { me = await getJson(API + '/me'); } catch { /* signed out */ }
+
+      mc.registerTool({
+        name: 'getMyProfile',
+        description: 'Returns the signed-in user\'s name and email.',
+        inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+        annotations: { readOnlyHint: true },
+        async execute() { return getJson(API + '/me'); },
+      });
+      mc.registerTool({
+        name: 'listInvoices',
+        description: 'Lists the signed-in user\'s invoices.',
+        inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+        annotations: { readOnlyHint: true },
+        async execute() { return getJson(API + '/invoices'); },
+      });
+      mc.registerTool({
+        name: 'getInvoice',
+        description: 'Returns one invoice of the signed-in user.',
+        inputSchema: {
+          type: 'object', additionalProperties: false, required: ['invoiceId'],
+          properties: { invoiceId: { type: 'string', pattern: '^inv-[0-9]{1,8}$', maxLength: 12 } },
+        },
+        annotations: { readOnlyHint: true },
+        async execute({ invoiceId }) { return getJson(API + '/invoices/' + encodeURIComponent(invoiceId)); },
+      });
+      if (me && me.role === 'admin') {
+        mc.registerTool({
+          name: 'countUsers',
+          description: 'Admin: returns the number of user accounts.',
+          inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+          annotations: { readOnlyHint: true },
+          async execute() { return getJson(API + '/admin/user-count'); },
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

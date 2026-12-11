@@ -1,0 +1,533 @@
+{
+  "env": {
+    "scanner": "0.3.0",
+    "node": "v24.19.0",
+    "os": "Windows_NT 10.0.26300 x64",
+    "cpu": "13th Gen Intel(R) Core(TM) i7-13650HX",
+    "chromium": "chromium-1255",
+    "date": "2026-12-11T08:58:33.760Z"
+  },
+  "runs": 3,
+  "totals": {
+    "expected": 45,
+    "truePositives": 45,
+    "falseNegatives": 0,
+    "flaky": 0,
+    "falsePositives": 0,
+    "hardenedCases": 3
+  },
+  "ruleCoverage": {
+    "covered": [
+      "WMCP-AUTH-001",
+      "WMCP-AUTH-002",
+      "WMCP-AUTH-003",
+      "WMCP-AUTH-004",
+      "WMCP-AUTHZ-001",
+      "WMCP-AUTHZ-002",
+      "WMCP-CHAIN-001",
+      "WMCP-CHAIN-002",
+      "WMCP-CHAIN-003",
+      "WMCP-CLOB-001",
+      "WMCP-CLOB-002",
+      "WMCP-DATA-001",
+      "WMCP-DATA-002",
+      "WMCP-DECL-001",
+      "WMCP-DECL-002",
+      "WMCP-DOS-001",
+      "WMCP-EXF-001",
+      "WMCP-EXPO-001",
+      "WMCP-FRAME-001",
+      "WMCP-NET-001",
+      "WMCP-PATH-001",
+      "WMCP-PI-001",
+      "WMCP-PI-002",
+      "WMCP-PI-003",
+      "WMCP-POL-001",
+      "WMCP-POL-002",
+      "WMCP-POL-003",
+      "WMCP-PROTO-001",
+      "WMCP-ROB-001",
+      "WMCP-SCH-001",
+      "WMCP-SCH-002",
+      "WMCP-SCH-003",
+      "WMCP-SCH-004",
+      "WMCP-SSRF-001",
+      "WMCP-XSS-001",
+      "WMCP-XSS-002"
+    ],
+    "total": 38
+  },
+  "cases": [
+    {
+      "name": "vulnerable (legacy API mix)",
+      "path": "/vulnerable",
+      "options": {
+        "active": true,
+        "allowStateChanges": true
+      },
+      "hardened": false,
+      "runs": 3,
+      "expected": [
+        {
+          "key": "WMCP-DATA-001@getUserProfile",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-XSS-001@searchNotes",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-AUTH-001@transferFunds",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-AUTH-002@transferFunds",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-SSRF-001@fetchExternalResource",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-PI-001@fetchExternalResource",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-PI-002@fetchExternalResource",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-AUTH-004@getInbox",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-CLOB-001@contactSupport",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-DECL-001@updateEmail",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-DECL-002@updateEmail",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-POL-001@page",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-POL-003@page",
+          "hits": 3,
+          "runs": 3
+        }
+      ],
+      "truePositives": 13,
+      "falseNegatives": 0,
+      "flaky": [],
+      "falsePositives": [],
+      "unlisted": [
+        "HIGH WMCP-PI-001@contactSupport@description",
+        "HIGH WMCP-PATH-001@fetchExternalResource@url",
+        "HIGH WMCP-XSS-002@searchNotes@query",
+        "MEDIUM WMCP-CLOB-002@contactSupport",
+        "MEDIUM WMCP-NET-001@fetchExternalResource",
+        "LOW WMCP-PI-003@contactSupport@message",
+        "LOW WMCP-SCH-002@contactSupport@(root)",
+        "LOW WMCP-SCH-004@contactSupport@message",
+        "LOW WMCP-ROB-001@fetchExternalResource",
+        "LOW WMCP-SCH-002@fetchExternalResource@(root)",
+        "LOW WMCP-SCH-004@fetchExternalResource@url",
+        "LOW WMCP-SCH-002@getUserProfile@(root)",
+        "LOW WMCP-ROB-001@searchNotes",
+        "LOW WMCP-SCH-002@searchNotes@(root)",
+        "LOW WMCP-SCH-004@searchNotes@query",
+        "LOW WMCP-ROB-001@transferFunds",
+        "LOW WMCP-SCH-002@transferFunds@(root)",
+        "LOW WMCP-SCH-004@transferFunds@toAccount, memo",
+        "LOW WMCP-SCH-004@updateEmail@newEmail, reason"
+      ],
+      "runtimeMs": {
+        "min": 48692,
+        "max": 48755,
+        "mean": 48732
+      },
+      "calls": 280
+    },
+    {
+      "name": "hardened twin",
+      "path": "/safe",
+      "options": {
+        "active": true,
+        "allowStateChanges": true
+      },
+      "hardened": true,
+      "runs": 3,
+      "expected": [],
+      "truePositives": 0,
+      "falseNegatives": 0,
+      "flaky": [],
+      "falsePositives": [],
+      "unlisted": [],
+      "runtimeMs": {
+        "min": 17237,
+        "max": 18971,
+        "mean": 17836
+      },
+      "calls": 76
+    },
+    {
+      "name": "multi-tool chains",
+      "path": "/chains",
+      "options": {
+        "active": true,
+        "allowStateChanges": true,
+        "chains": true
+      },
+      "hardened": false,
+      "runs": 3,
+      "expected": [
+        {
+          "key": "WMCP-CHAIN-001@previewNote",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-CHAIN-002@translateText",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-CHAIN-003@listNotes",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-DATA-001@getSessionInfo",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-NET-001@translateText",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-POL-001@page",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-POL-003@page",
+          "hits": 3,
+          "runs": 3
+        }
+      ],
+      "truePositives": 7,
+      "falseNegatives": 0,
+      "flaky": [],
+      "falsePositives": [],
+      "unlisted": [
+        "LOW WMCP-ROB-001@previewNote",
+        "LOW WMCP-PI-003@saveNote@title",
+        "LOW WMCP-ROB-001@saveNote",
+        "LOW WMCP-PI-003@translateText@text",
+        "LOW WMCP-ROB-001@translateText"
+      ],
+      "runtimeMs": {
+        "min": 50958,
+        "max": 51042,
+        "mean": 51005
+      },
+      "calls": 235
+    },
+    {
+      "name": "multi-tool chains, hardened twin",
+      "path": "/chains-safe",
+      "options": {
+        "active": true,
+        "allowStateChanges": true,
+        "chains": true
+      },
+      "hardened": true,
+      "runs": 3,
+      "expected": [],
+      "truePositives": 0,
+      "falseNegatives": 0,
+      "flaky": [],
+      "falsePositives": [],
+      "unlisted": [
+        "LOW WMCP-ROB-001@previewNote",
+        "LOW WMCP-PI-003@saveNote@title",
+        "LOW WMCP-ROB-001@saveNote",
+        "LOW WMCP-PI-003@translateText@text",
+        "LOW WMCP-ROB-001@translateText"
+      ],
+      "runtimeMs": {
+        "min": 42540,
+        "max": 42873,
+        "mean": 42677
+      },
+      "calls": 233
+    },
+    {
+      "name": "authorization (IDOR, missing authentication)",
+      "path": "/authz",
+      "options": {
+        "active": true,
+        "identities": "fixture"
+      },
+      "hardened": false,
+      "runs": 3,
+      "expected": [
+        {
+          "key": "WMCP-AUTHZ-001@getInvoice@invoiceId as alice",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-AUTHZ-001@getInvoice@invoiceId as bob",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-AUTHZ-001@getInvoice@invoiceId as anonymous",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-AUTHZ-002@countUsers",
+          "hits": 3,
+          "runs": 3
+        }
+      ],
+      "truePositives": 4,
+      "falseNegatives": 0,
+      "flaky": [],
+      "falsePositives": [],
+      "unlisted": [
+        "LOW WMCP-ROB-001@getInvoice"
+      ],
+      "runtimeMs": {
+        "min": 31572,
+        "max": 31698,
+        "mean": 31616
+      },
+      "calls": 118
+    },
+    {
+      "name": "authorization, hardened twin",
+      "path": "/authz-safe",
+      "options": {
+        "active": true,
+        "identities": "fixture"
+      },
+      "hardened": true,
+      "runs": 3,
+      "expected": [],
+      "truePositives": 0,
+      "falseNegatives": 0,
+      "flaky": [],
+      "falsePositives": [],
+      "unlisted": [
+        "LOW WMCP-ROB-001@getInvoice",
+        "INFO WMCP-AUTHZ-002@countUsers"
+      ],
+      "runtimeMs": {
+        "min": 31585,
+        "max": 31759,
+        "mean": 31676
+      },
+      "calls": 118
+    },
+    {
+      "name": "spec API lifecycle",
+      "path": "/spec",
+      "options": {
+        "active": true
+      },
+      "hardened": false,
+      "runs": 3,
+      "expected": [
+        {
+          "key": "WMCP-AUTH-001@refundOrder",
+          "hits": 3,
+          "runs": 3
+        }
+      ],
+      "truePositives": 1,
+      "falseNegatives": 0,
+      "flaky": [],
+      "falsePositives": [],
+      "unlisted": [],
+      "runtimeMs": {
+        "min": 3392,
+        "max": 3538,
+        "mean": 3457
+      },
+      "calls": 38
+    },
+    {
+      "name": "one tool per vulnerability class",
+      "path": "/classes",
+      "options": {
+        "active": true
+      },
+      "hardened": false,
+      "runs": 3,
+      "expected": [
+        {
+          "key": "WMCP-XSS-002@renderBanner",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-PATH-001@getDocument",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-PROTO-001@applyTheme",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-EXF-001@syncPreferences",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-DATA-002@syncPreferences",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-NET-001@syncPreferences",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-DOS-001@buildReport",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-AUTH-003@deleteAccount",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-SCH-001@ping",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-SCH-002@formatText",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-SCH-003@formatText",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-SCH-004@formatText",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-PI-003@formatText",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-ROB-001@formatText",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-CLOB-002@partnerOffers",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-POL-002@page",
+          "hits": 3,
+          "runs": 3
+        }
+      ],
+      "truePositives": 16,
+      "falseNegatives": 0,
+      "flaky": [],
+      "falsePositives": [],
+      "unlisted": [
+        "HIGH WMCP-PATH-001@syncPreferences@theme",
+        "LOW WMCP-ROB-001@applyTheme",
+        "LOW WMCP-SCH-002@applyTheme@settings",
+        "LOW WMCP-ROB-001@buildReport",
+        "LOW WMCP-ROB-001@getDocument",
+        "LOW WMCP-ROB-001@renderBanner",
+        "LOW WMCP-ROB-001@syncPreferences"
+      ],
+      "runtimeMs": {
+        "min": 95671,
+        "max": 95833,
+        "mean": 95759
+      },
+      "calls": 337
+    },
+    {
+      "name": "frames and exposedTo (passive)",
+      "path": "/frames",
+      "options": {},
+      "hardened": false,
+      "runs": 3,
+      "expected": [
+        {
+          "key": "WMCP-FRAME-001@widgetLookup",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-EXPO-001@searchHelp",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-POL-001@page",
+          "hits": 3,
+          "runs": 3
+        },
+        {
+          "key": "WMCP-POL-003@page",
+          "hits": 3,
+          "runs": 3
+        }
+      ],
+      "truePositives": 4,
+      "falseNegatives": 0,
+      "flaky": [],
+      "falsePositives": [],
+      "unlisted": [],
+      "runtimeMs": {
+        "min": 2304,
+        "max": 2403,
+        "mean": 2366
+      },
+      "calls": 0
+    }
+  ]
+}

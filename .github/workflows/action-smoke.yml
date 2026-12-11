@@ -27,6 +27,7 @@ jobs:
         uses: ./
         with:
           url: ${{ env.BASE }}/vulnerable
+          active: 'true'
           fail-on: high
           html-output: webmcp-report.html
       - name: Assert the action failed and wrote reports
@@ -36,9 +37,61 @@ jobs:
           test -s webmcp-fuzz.sarif
           test -s webmcp-report.html
           grep -q WMCP-XSS-001 webmcp-fuzz.sarif
+          grep -q WMCP-AUTH-004 webmcp-fuzz.sarif
       - name: Scan safe page (expected to pass)
         uses: ./
         with:
           url: ${{ env.BASE }}/safe
+          active: 'true'
           fail-on: low
           sarif-output: safe.sarif
+
+  chains-and-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Serve test pages
+        run: |
+          node -e "import('./test/helpers/server.mjs').then(async m => { const s = await m.startFixtureServer(); require('fs').writeFileSync('url.txt', s.url); setInterval(()=>{}, 1e9); })" &
+          for i in $(seq 1 30); do [ -s url.txt ] && break; sleep 1; done
+          echo "BASE=$(cat url.txt)" >> "$GITHUB_ENV"
+      - name: Write config (identities come from env)
+        run: |
+          cat > smoke.config.json <<JSON
+          { "url": "$BASE/authz", "active": true, "mutations": 0,
+            "identities": [
+              { "name": "alice", "cookies": [{ "name": "sid", "value": "\${ALICE_SID}" }], "markers": ["alice@example.test"] },
+              { "name": "bob", "cookies": [{ "name": "sid", "value": "\${BOB_SID}" }], "markers": ["bob@example.test"] } ] }
+          JSON
+      - name: Authorization scan from config (expected to fail)
+        id: authz
+        continue-on-error: true
+        uses: ./
+        env:
+          ALICE_SID: sess-alice-7f3a9c21d4
+          BOB_SID: sess-bob-4d2e8b90c1
+        with:
+          config: smoke.config.json
+          fail-on: high
+          sarif-output: authz.sarif
+      - name: Chain scan (expected to fail)
+        id: chains
+        continue-on-error: true
+        uses: ./
+        with:
+          url: ${{ env.BASE }}/chains
+          active: 'true'
+          allow-state-changes: 'true'
+          chains: 'true'
+          fail-on: high
+          sarif-output: chains.sarif
+      - name: Assert findings
+        run: |
+          test "${{ steps.authz.outputs.exit-code }}" = "1"
+          test "${{ steps.chains.outputs.exit-code }}" = "1"
+          grep -q WMCP-AUTHZ-001 authz.sarif
+          ! grep -q sess-alice-7f3a9c21d4 authz.sarif
+          grep -q WMCP-CHAIN-001 chains.sarif

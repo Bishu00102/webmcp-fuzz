@@ -1,25 +1,32 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { Browser, BrowserContext, Page, Route } from 'playwright';
 import { countBySeverity } from './baseline';
-import { DECLARATIVE_API_LABEL } from './config/spec-constants';
-import { getHookScript } from './hooks/webmcp-hook';
-import { DECLARATIVE_SCAN_CONFIG, scanDeclarativeForms } from './hooks/declarative-scan';
-import { DynamicFuzzer, cookieValues } from './fuzzer/dynamic';
-import { FindingSet } from './fuzzer/rules';
+import { runAuthz } from './authz/identities';
+import { runChainAnalysis } from './chains/engine';
+import { finalizeFinding } from './evidence';
+import { DynamicFuzzer } from './fuzzer/dynamic';
+import { DEFAULT_MUTATIONS, DEFAULT_SEED, FuzzCase } from './fuzzer/payloads';
+import { FindingSet, makeFinding } from './fuzzer/rules';
 import { checkClobbering, checkHeaders, runStaticChecks } from './fuzzer/static-checks';
-import type { CapturedRequest, ClobberEvent, DiscoveredTool, ExecutionOutcome, ScanOptions, ScanResult } from './types';
+import { diffInventory } from './inventory';
+import { classifyTool, executionDecision, ExecutionPolicyError, resolveExecutionPolicy } from './safety/policy';
+import { GuardedSession, launchBrowser, originOf } from './session';
+import type {
+  AuthzReport,
+  BlockedRequest,
+  ChainReport,
+  DiscoveredTool,
+  ExecutionReport,
+  Finding,
+  InventoryDiff,
+  ScanOptions,
+  ScanResult,
+  ToolClassification,
+  TraceEntry,
+} from './types';
 import { severityRank } from './types';
 
-export class BrowserNotInstalledError extends Error {
-  constructor(cause: string) {
-    super(
-      'Playwright Chromium is not installed. Run:\n\n    npx playwright install chromium\n\n' +
-        `(underlying error: ${cause.split('\n')[0]})`,
-    );
-    this.name = 'BrowserNotInstalledError';
-  }
-}
+export { BrowserNotInstalledError } from './session';
 
 export function scannerVersion(): string {
   try {
@@ -30,199 +37,141 @@ export function scannerVersion(): string {
   }
 }
 
-const DEFAULTS = { timeout: 15000, callTimeout: 4000, settleMs: 800, callSettleMs: 150 };
+const DEFAULTS = { timeout: 15000, callTimeout: 4000, settleMs: 800, callSettleMs: 150, maxChains: 20 };
 
-async function launch(headless: boolean): Promise<Browser> {
-  let chromium;
-  try {
-    ({ chromium } = await import('playwright'));
-  } catch (e) {
-    throw new Error(`Cannot load the "playwright" package: ${(e as Error).message}`);
-  }
-  try {
-    return await chromium.launch({ headless });
-  } catch (e) {
-    const msg = (e as Error).message || String(e);
-    if (/Executable doesn't exist|playwright install|browserType\.launch: .*not found/i.test(msg)) {
-      throw new BrowserNotInstalledError(msg);
+/** Checks on where tools come from: cross-origin frames and spec exposedTo. */
+function checkProvenance(tools: DiscoveredTool[], targetOrigin: string): Finding[] {
+  const out: Finding[] = [];
+  for (const t of tools) {
+    if (t.frame && !t.frame.main && t.frame.origin !== targetOrigin) {
+      out.push(makeFinding('WMCP-FRAME-001', { tool: t.name, evidence: `Registered inside a frame from ${t.frame.origin} (${t.frame.url}).` }));
     }
-    throw e;
+    if (t.exposedTo?.length) {
+      out.push(makeFinding('WMCP-EXPO-001', { tool: t.name, evidence: `registerTool(…, { exposedTo: ${JSON.stringify(t.exposedTo)} })` }));
+    }
   }
-}
-
-function originOf(u: string): string {
-  try {
-    return new URL(u).origin;
-  } catch {
-    return '';
-  }
+  return out;
 }
 
 /**
- * Run a full WebMCP scan: enumerate tools, audit headers / metadata, and
- * (unless auditOnly) actively fuzz each tool's execute() handler.
+ * Run a WebMCP scan. Passive by default: discover tools and audit metadata,
+ * headers, lifecycle and provenance. With `active`, also fuzz execute()
+ * handlers, and optionally run attack chains and identity-based authorization
+ * tests, all under the execution policy (src/safety/policy.ts).
  */
 export async function scan(options: ScanOptions): Promise<ScanResult> {
   const started = Date.now();
-  const timeout = options.timeout ?? DEFAULTS.timeout;
-  const callTimeout = options.callTimeout ?? DEFAULTS.callTimeout;
-  const settleMs = options.settleMs ?? DEFAULTS.settleMs;
   const progress = options.onProgress ?? (() => undefined);
   const target = new URL(options.url).href;
   const targetOrigin = originOf(target);
+  // Resolve (and validate) the execution policy before touching the browser.
+  const policy = resolveExecutionPolicy({ ...options, url: target });
+  if (options.chains && policy.mode !== 'active') throw new ExecutionPolicyError('--chains requires --active (chains execute tools).');
+  if (options.identities?.length && policy.mode !== 'active') {
+    throw new ExecutionPolicyError('identity-based authorization tests require --active (they execute tools).');
+  }
+  const seed = options.seed ?? DEFAULT_SEED;
+  const mutations = options.mutations ?? DEFAULT_MUTATIONS;
+  const sessionOpts = {
+    target,
+    timeout: options.timeout ?? DEFAULTS.timeout,
+    callTimeout: options.callTimeout ?? DEFAULTS.callTimeout,
+    settleMs: options.settleMs ?? DEFAULTS.settleMs,
+    callSettleMs: DEFAULTS.callSettleMs,
+    onProgress: progress,
+  };
 
-  const browser = await launch(options.headless !== false);
-  let context: BrowserContext | undefined;
+  const browser = await launchBrowser(options.headless !== false);
+  let session: GuardedSession | undefined;
   try {
-    context = await browser.newContext({
-      extraHTTPHeaders: options.headers,
-      userAgent: undefined,
-    });
-    await context.addInitScript({ content: getHookScript() });
-
-    // Network capture. External requests are blocked (and recorded) while a
-    // fuzz call runs so payloads never actually reach metadata endpoints or
-    // third parties.
-    let fuzzing = false;
-    let captured: CapturedRequest[] | null = null;
-    await context.route('**/*', async (route: Route) => {
-      const req = route.request();
-      const url = req.url();
-      const external = originOf(url) !== targetOrigin;
-      if (!fuzzing) return route.continue();
-      const rec: CapturedRequest = {
-        url,
-        method: req.method(),
-        postData: req.postData() ?? undefined,
-        external,
-        blocked: external,
-      };
-      captured?.push(rec);
-      if (external) {
-        return route.fulfill({
-          status: 200,
-          contentType: 'text/plain',
-          headers: { 'access-control-allow-origin': '*' },
-          body: 'webmcp-fuzz: external request intercepted',
-        });
-      }
-      return route.continue();
-    });
-
-    const page: Page = await context.newPage();
-    page.on('dialog', (d) => d.dismiss().catch(() => undefined));
-
-    const load = async () => {
-      progress(`Navigating to ${target}`);
-      const resp = await page.goto(target, { waitUntil: 'load', timeout });
-      await page.waitForLoadState('networkidle', { timeout: Math.min(timeout, 5000) }).catch(() => undefined);
-      await page.waitForTimeout(settleMs);
-      return resp;
-    };
-
-    const response = await load();
-    const httpStatus = response ? response.status() : null;
-    const responseHeaders = response ? await response.allHeaders() : {};
-
-    const listTools = async (): Promise<DiscoveredTool[]> =>
-      page.evaluate(() => {
-        const w = window as unknown as { __WEBMCP_FUZZ_LIST__?: () => unknown[] };
-        return (w.__WEBMCP_FUZZ_LIST__ ? w.__WEBMCP_FUZZ_LIST__() : []) as never;
-      });
-    const imperative = await listTools();
-    const declarative = await page.evaluate(scanDeclarativeForms, DECLARATIVE_SCAN_CONFIG).catch((e: Error) => {
-      progress(`  ! declarative form scan failed: ${e.message.split('\n')[0]}`);
-      return [] as DiscoveredTool[];
-    });
-    // A declarative form never shadows an imperative tool of the same name.
-    const tools = [...imperative, ...declarative.filter((d) => !imperative.some((t) => t.name === d.name))];
-    const nativeEntryPoints = await page.evaluate(
-      () =>
-        (window as unknown as { __WEBMCP_FUZZ_REGISTRY__?: { nativeEntryPoints: string[] } }).__WEBMCP_FUZZ_REGISTRY__
-          ?.nativeEntryPoints ?? [],
-    );
-    const clobberEvents = await page.evaluate(() => {
-      const w = window as unknown as { __WEBMCP_FUZZ_CLOBBERS__?: () => unknown[] };
-      return (w.__WEBMCP_FUZZ_CLOBBERS__ ? w.__WEBMCP_FUZZ_CLOBBERS__() : []) as never;
-    }) as ClobberEvent[];
-    const modelContextNative = nativeEntryPoints.length > 0;
+    session = await GuardedSession.open(browser, { ...sessionOpts, headers: options.headers });
+    const loaded = await session.load();
+    const inv = await session.inventory();
+    const { tools, nativeEntryPoints, clobberEvents, lifecycle } = inv;
+    const frameTools = tools.filter((t) => t.frame && !t.frame.main).length;
     progress(
-      `Discovered ${tools.length} WebMCP tool(s): ${imperative.length} imperative, ${declarative.length} declarative ` +
+      `Discovered ${tools.length} WebMCP tool(s): ${inv.imperativeCount} imperative${frameTools ? ` (${frameTools} in iframes)` : ''}, ${inv.declarativeCount} declarative ` +
         `(native entry points: ${nativeEntryPoints.length ? nativeEntryPoints.join(', ') : 'none, polyfilled'})`,
     );
     if (clobberEvents.length) progress(`Observed ${clobberEvents.length} tool overwrite/removal event(s)`);
 
     const findings = new FindingSet();
-    findings.addAll(checkHeaders(responseHeaders, tools.length));
+    findings.addAll(checkHeaders(loaded.headers, tools.length));
     for (const t of tools) findings.addAll(runStaticChecks(t));
     findings.addAll(checkClobbering(clobberEvents, tools));
+    findings.addAll(checkProvenance(tools, targetOrigin));
 
+    let inventoryDiff: InventoryDiff | undefined;
+    if (options.compare) {
+      const d = diffInventory(options.compare.tools, tools, options.compare.label);
+      inventoryDiff = d.diff;
+      findings.addAll(d.findings);
+      progress(`Compared with ${options.compare.label}: ${d.diff.added.length} added, ${d.diff.removed.length} removed, ${d.diff.changed.length} changed`);
+    }
+
+    const classifications: Record<string, ToolClassification> = {};
+    for (const t of tools) classifications[t.name] = classifyTool(t);
+    const selected: DiscoveredTool[] = [];
+    const skipped: ExecutionReport['skippedTools'] = [];
+    for (const t of tools) {
+      if (options.tools && options.tools.length && !options.tools.includes(t.name)) {
+        skipped.push({ name: t.name, reason: 'not in --tools' });
+        continue;
+      }
+      const d = executionDecision(t, classifications[t.name], policy);
+      if (d.execute) selected.push(t);
+      else skipped.push({ name: t.name, reason: d.reason });
+    }
+    progress(
+      policy.mode === 'passive'
+        ? 'Passive mode: no tool will be executed (use --active to fuzz execute() handlers)'
+        : `Active mode (seed ${seed}): executing ${selected.length} tool(s)${policy.allowStateChanges ? ` incl. consequential (${policy.stateChangeAuthorization})` : '; consequential tools skipped'}`,
+    );
+    for (const s of skipped) if (policy.mode === 'active') progress(`  skip ${s.name}: ${s.reason}`);
+
+    const trace: TraceEntry[] = [];
+    const blockedRequests: BlockedRequest[] = [];
     let executed = 0;
-    if (!options.auditOnly && tools.length) {
-      // Snapshot current secrets (without the monitor active) to spot leaks.
-      const snap = await page.evaluate(() => {
-        const vals: string[] = [];
+    if (policy.mode === 'active' && selected.length) {
+      const knownSecrets = await session.knownSecrets();
+      const s = session;
+      const runner = async (tool: DiscoveredTool, c: FuzzCase) => {
+        const entry: TraceEntry = {
+          seq: trace.length + 1,
+          tool: tool.name,
+          caseId: c.id,
+          payloadClass: c.cls,
+          parameter: c.parameter,
+          label: c.label.length > 120 ? c.label.slice(0, 120) + '…' : c.label,
+          ok: false,
+          timedOut: false,
+          durationMs: 0,
+          requests: 0,
+          blockedRequests: 0,
+        };
+        trace.push(entry);
         try {
-          vals.push(document.cookie);
-        } catch {
-          /* ignore */
-        }
-        for (const s of ['localStorage', 'sessionStorage'] as const) {
-          try {
-            const st = window[s];
-            for (let i = 0; i < st.length; i++) {
-              const k = st.key(i);
-              if (k !== null) vals.push(st.getItem(k) ?? '');
-            }
-          } catch {
-            /* ignore */
-          }
-        }
-        return vals;
-      });
-      const cookieContext = await context.cookies(target).catch(() => []);
-      const knownSecrets = [
-        ...cookieValues(snap[0] ?? ''),
-        ...snap.slice(1),
-        ...cookieContext.map((c) => c.value),
-      ];
-
-      const runner = async (tool: DiscoveredTool, c: { inputJson: string }) => {
-        captured = [];
-        fuzzing = true;
-        try {
-          const outcome = (await page.evaluate(
-            ([n, j, t, s]) =>
-              (
-                window as unknown as {
-                  __WEBMCP_FUZZ_RUN__: (n: string, j: string, t: number, s: number) => Promise<unknown>;
-                }
-              ).__WEBMCP_FUZZ_RUN__(n, j, t, s),
-            [tool.name, c.inputJson, callTimeout, DEFAULTS.callSettleMs] as [string, string, number, number],
-          )) as ExecutionOutcome;
-          return { outcome, requests: captured };
+          const r = await s.run(tool.name, c.inputJson, policy.allowStateChanges && classifications[tool.name]?.riskClass === 'consequential');
+          entry.ok = r.outcome.ok;
+          entry.timedOut = r.outcome.timedOut;
+          entry.durationMs = r.outcome.durationMs;
+          if (r.outcome.errorName) entry.error = `${r.outcome.errorName}: ${r.outcome.errorMessage ?? ''}`.slice(0, 200);
+          entry.requests = r.requests.length;
+          const blocked = r.requests.filter((q) => q.stateChangeBlocked);
+          entry.blockedRequests = blocked.length;
+          for (const q of blocked) blockedRequests.push({ tool: tool.name, caseId: c.id, method: q.method, url: q.url });
+          return r;
         } catch (err) {
           // A payload navigated or crashed the page: reload and continue.
           const msg = (err as Error).message || String(err);
-          fuzzing = false;
+          entry.error = `page state lost: ${msg.split('\n')[0]}`.slice(0, 200);
           progress(`  ! page state lost while fuzzing ${tool.name} (${msg.split('\n')[0]}); reloading`);
-          await load().catch(() => undefined);
+          await s.load().then(() => s.inventory()).catch(() => undefined);
           throw err;
-        } finally {
-          fuzzing = false;
-          captured = null;
         }
       };
 
-      const fuzzer = new DynamicFuzzer(runner, { knownSecrets, onProgress: progress });
-      // Declarative forms are audited statically only: submitting them would navigate
-      // the page and perform real form actions.
-      const selected = tools.filter(
-        (t) =>
-          !t.unregistered &&
-          t.api !== DECLARATIVE_API_LABEL &&
-          (!options.tools || options.tools.length === 0 || options.tools.includes(t.name)),
-      );
+      const fuzzer = new DynamicFuzzer(runner, { knownSecrets, onProgress: progress, fuzz: { seed, mutations } });
       for (const t of selected) {
         progress(`Fuzzing ${t.name}…`);
         const r = await fuzzer.fuzzTool(t, findings);
@@ -231,8 +180,33 @@ export async function scan(options: ScanOptions): Promise<ScanResult> {
       }
     }
 
+    let chains: ChainReport | undefined;
+    if (options.chains && policy.mode === 'active') {
+      const r = await runChainAnalysis(
+        { browser, session: { ...sessionOpts, headers: options.headers }, policy, onProgress: progress },
+        { maxChains: options.maxChains ?? DEFAULTS.maxChains, only: options.tools },
+      );
+      chains = r.report;
+      findings.addAll(r.findings);
+      executed += r.report.runs.reduce((n, x) => n + x.steps.length, 0);
+    }
+
+    let authz: AuthzReport | undefined;
+    if (options.identities?.length && policy.mode === 'active') {
+      const r = await runAuthz(
+        { browser, session: sessionOpts, policy, onProgress: progress },
+        options.identities,
+        { anonymous: options.anonymous !== false, only: options.tools },
+      );
+      authz = r.report;
+      findings.addAll(r.findings);
+      executed += r.report.tests.length;
+    }
+
+    const riskClasses = Object.fromEntries(Object.entries(classifications).map(([k, v]) => [k, v.riskClass]));
     const sorted = findings
       .list()
+      .map((f) => finalizeFinding(f, { target, riskClasses, seed: policy.mode === 'active' ? seed : undefined, traceFile: options.traceFile, extraFlags: options.reproduceFlags }))
       .sort((a, b) => severityRank(b.severity) - severityRank(a.severity) || (a.tool ?? '').localeCompare(b.tool ?? '') || a.ruleId.localeCompare(b.ruleId));
     const bySev = countBySeverity(sorted);
 
@@ -242,19 +216,34 @@ export async function scan(options: ScanOptions): Promise<ScanResult> {
       startedAt: new Date(started).toISOString(),
       finishedAt: new Date(finished).toISOString(),
       durationMs: finished - started,
-      auditOnly: !!options.auditOnly,
+      auditOnly: policy.mode === 'passive',
       scanner: { name: 'webmcp-fuzz', version: scannerVersion() },
-      httpStatus,
-      responseHeaders,
-      modelContextNative,
+      httpStatus: loaded.status,
+      responseHeaders: loaded.headers,
+      modelContextNative: nativeEntryPoints.length > 0,
       nativeEntryPoints,
       tools,
       clobberEvents,
+      lifecycle,
+      execution: {
+        mode: policy.mode,
+        allowStateChanges: policy.allowStateChanges,
+        stateChangeAuthorization: policy.stateChangeAuthorization,
+        classifications,
+        executedTools: policy.mode === 'active' ? selected.map((t) => t.name) : [],
+        skippedTools: skipped,
+        blockedRequests,
+        trace,
+      },
+      seed: policy.mode === 'active' ? seed : undefined,
+      chains,
+      authz,
+      inventoryDiff,
       findings: sorted,
       stats: { toolsDiscovered: tools.length, payloadsExecuted: executed, findingsBySeverity: bySev },
     };
   } finally {
-    await context?.close().catch(() => undefined);
+    await session?.close();
     await browser.close().catch(() => undefined);
   }
 }

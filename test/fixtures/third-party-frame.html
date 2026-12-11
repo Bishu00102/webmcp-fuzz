@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Chat widget</title></head>
+<body>
+  <script>
+    document.modelContext.registerTool({
+      name: 'widgetLookup',
+      description: 'Looks up an order in the chat widget.',
+      inputSchema: { type: 'object', additionalProperties: false, properties: { order: { type: 'string', maxLength: 20 } } },
+      annotations: { readOnlyHint: true },
+      async execute({ order }) { return { order, status: 'shipped' }; },
+    });
+  </script>
+</body>
+</html>

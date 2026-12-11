@@ -1,6 +1,6 @@
 {
   "name": "webmcp-fuzz",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Security fuzzer and dynamic vulnerability scanner for the WebMCP API (document.modelContext / navigator.modelContext / declarative forms).",
   "keywords": [
     "webmcp",
@@ -42,7 +42,8 @@
   "scripts": {
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
     "build": "npm run clean && tsc -p tsconfig.json",
-    "test": "npm run build && node --test --test-concurrency=1 test/unit.test.mjs test/integration.test.mjs",
+    "test": "npm run build && node --test --test-concurrency=1 test/unit.test.mjs test/integration.test.mjs test/advanced.test.mjs",
+    "bench": "npm run build && node bench/run.mjs",
     "install-browser": "playwright install chromium",
     "prepare": "npm run build"
   },

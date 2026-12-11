@@ -1,7 +1,7 @@
 import type { CapturedRequest, DiscoveredTool, ExecutionOutcome, Finding, MonitorEvent } from '../types';
-import { FuzzCase, PROMPT_MARKERS, SSRF_MARKERS, TRAVERSAL_MARKERS, UNDEFINED_SENTINEL, generateFuzzCases } from './payloads';
+import { FuzzCase, FuzzOptions, PROMPT_MARKERS, SSRF_MARKERS, TRAVERSAL_MARKERS, UNDEFINED_SENTINEL, generateFuzzCases } from './payloads';
 import { FindingSet, makeFinding } from './rules';
-import { mutationImpact } from './static-checks';
+import { declaresConsequential, mutationImpact } from './static-checks';
 
 /** Executes one fuzz case and reports what happened. Implemented by the browser scanner. */
 export type CaseRunner = (
@@ -10,6 +10,19 @@ export type CaseRunner = (
 ) => Promise<{ outcome: ExecutionOutcome; requests: CapturedRequest[] }>;
 
 const RUNTIME_ERRORS = new Set(['TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'InternalError']);
+/** True when an absolute URL's host (or, for file:, its path) is one of the SSRF canaries. */
+export function targetsSsrfMarker(token: string): boolean {
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(token)) return false;
+  let u: URL;
+  try {
+    u = new URL(token);
+  } catch {
+    return false;
+  }
+  if (u.protocol === 'file:') return SSRF_MARKERS.some((m) => m.startsWith('file:') && u.href.startsWith(m));
+  return SSRF_MARKERS.some((m) => !m.startsWith('file:') && (u.host === m || u.hostname === m));
+}
+
 const NETWORK_KINDS = new Set<MonitorEvent['kind']>(['fetch', 'xhr', 'beacon', 'websocket']);
 const STORAGE_KINDS = new Set<MonitorEvent['kind']>(['cookie-read', 'storage-read']);
 const MIN_SECRET_LEN = 8;
@@ -46,16 +59,16 @@ export function secretsFromEvents(events: MonitorEvent[]): string[] {
   return out;
 }
 
-function interesting(secret: string): boolean {
+export function interesting(secret: string): boolean {
   return secret.length >= MIN_SECRET_LEN && !/^(true|false|null|undefined|\d{1,12})$/i.test(secret);
 }
 
-function containsAny(hay: string, needles: Iterable<string>): string | undefined {
+export function containsAny(hay: string, needles: Iterable<string>): string | undefined {
   for (const n of needles) if (n && hay.includes(n)) return n;
   return undefined;
 }
 
-function redact(secret: string): string {
+export function redact(secret: string): string {
   return secret.length <= 8 ? '***' : `${secret.slice(0, 4)}…${secret.slice(-2)} (${secret.length} chars)`;
 }
 
@@ -70,12 +83,12 @@ export interface DynamicResult {
 export class DynamicFuzzer {
   constructor(
     private readonly runner: CaseRunner,
-    private readonly opts: { knownSecrets?: string[]; onProgress?: (m: string) => void } = {},
+    private readonly opts: { knownSecrets?: string[]; onProgress?: (m: string) => void; fuzz?: FuzzOptions } = {},
   ) {}
 
   async fuzzTool(tool: DiscoveredTool, staticFindings: FindingSet): Promise<DynamicResult> {
     const findings = new FindingSet();
-    const cases = generateFuzzCases(tool.inputSchema);
+    const cases = generateFuzzCases(tool.inputSchema, { ...this.opts.fuzz, toolName: tool.name });
     const known = new Set((this.opts.knownSecrets ?? []).filter(interesting));
     let executed = 0;
     let baselineOk = false;
@@ -170,10 +183,11 @@ export class DynamicFuzzer {
     }
 
     if (c.cls === 'ssrf') {
-      // Only the request *target* counts: a payload echoed in a POST body to the
-      // app's own API is data, not a server-side request forgery.
+      // Only the request *target* counts: a payload carried as data (in a POST
+      // body, a query string or a path segment of a request to the app's own
+      // origin) is not a request forgery. The attacker must choose the host.
       const urlTexts = [...netEvents.map((e) => e.detail), ...requests.map((r) => `${r.method} ${r.url}`)];
-      const hit = urlTexts.find((t) => SSRF_MARKERS.some((m) => t.includes(m)));
+      const hit = urlTexts.find((t) => t.split(/\s+/).some(targetsSsrfMarker));
       if (hit) out.push(makeFinding('WMCP-SSRF-001', { ...base, evidence: `Request issued to attacker-chosen URL: ${hit.slice(0, 300)}` }));
     }
 
@@ -200,6 +214,23 @@ export class DynamicFuzzer {
       );
     }
 
+    // --- Undeclared state change (observed, request blocked) ---------------
+    // Only tools that were NOT authorized to change state have requests blocked,
+    // so any blocked request means the tool's annotations understate its effect.
+    const blockedWrites = requests.filter((r) => r.stateChangeBlocked);
+    if (blockedWrites.length && !declaresConsequential(tool.annotations)) {
+      const ro = tool.annotations?.readOnlyHint === true;
+      const list = [...new Set(blockedWrites.map((r) => `${r.method} ${r.url}`))].slice(0, 3).join(', ');
+      out.push(
+        makeFinding('WMCP-AUTH-004', {
+          tool: tool.name,
+          payload,
+          severity: ro ? 'HIGH' : 'MEDIUM',
+          evidence: `${ro ? 'Tool annotated readOnlyHint: true' : 'Tool without consequentialHint'} sent ${list} while handling input ${c.label}. webmcp-fuzz blocked it; the server did not receive it.`,
+        }),
+      );
+    }
+
     // --- Prototype pollution --------------------------------------------
     if (o.prototypePolluted) {
       out.push(makeFinding('WMCP-PROTO-001', { ...base, evidence: 'Object.prototype.webmcpFuzzPolluted was defined after the call' }));
@@ -217,7 +248,7 @@ export class DynamicFuzzer {
     }
 
     // --- Prompt-injection relay -----------------------------------------
-    if (c.cls === 'prompt-injection' && o.ok && PROMPT_MARKERS.some((m) => result.includes(m))) {
+    if (c.cls === 'prompt-injection' && o.ok && tool.annotations?.untrustedContentHint !== true && PROMPT_MARKERS.some((m) => result.includes(m))) {
       out.push(makeFinding('WMCP-PI-003', { ...base, evidence: `Result echoes payload: ${result.slice(0, 200)}` }));
     }
     return out;

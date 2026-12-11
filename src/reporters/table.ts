@@ -1,6 +1,7 @@
 import { DECLARATIVE_API_LABEL } from '../config/spec-constants';
 import type { ScanResult, Severity } from '../types';
 import { SEVERITY_ORDER } from '../types';
+import { annotationHints, modeLabel } from './common';
 
 const ESC = '\u001b[';
 
@@ -54,7 +55,7 @@ export function formatTable(result: ScanResult, opts: { color?: boolean; width?:
   out.push(
     dim(
       `HTTP ${result.httpStatus ?? '?'} · native entry points: ${result.nativeEntryPoints.length ? result.nativeEntryPoints.join(', ') : 'none (polyfilled)'} · ` +
-        `${result.auditOnly ? 'audit-only' : `${result.stats.payloadsExecuted} payloads executed`} · ${(result.durationMs / 1000).toFixed(1)}s`,
+        `${modeLabel(result)} · ${(result.durationMs / 1000).toFixed(1)}s`,
     ),
   );
   if (result.baseline) {
@@ -69,26 +70,38 @@ export function formatTable(result: ScanResult, opts: { color?: boolean; width?:
   } else {
     const rows = result.tools.map((t) => {
       const a = t.annotations || {};
-      const hints = [a.readOnlyHint ? 'readOnly' : '', a.destructiveHint ? 'destructive' : '', a.openWorldHint ? 'openWorld' : '']
-        .filter(Boolean)
-        .join(',');
+      const hints = annotationHints(a).join(',');
+      const risk = result.execution?.classifications?.[t.name]?.riskClass ?? '-';
       const params = Object.keys(t.inputSchema?.properties ?? {}).join(', ');
       const worst = result.findings
         .filter((f) => f.tool === t.name)
         .reduce<Severity | null>((acc, f) => (acc === null || SEVERITY_ORDER.indexOf(f.severity) < SEVERITY_ORDER.indexOf(acc) ? f.severity : acc), null);
-      const by = t.registration?.thirdParty ? paint(color, '1;31', ' 3rd-party') : '';
+      const by = t.registration?.thirdParty ? paint(color, '1;31', ' 3rd-party') : t.frame && !t.frame.main ? paint(color, '1;31', ' iframe') : '';
       return [
         trunc(t.name, 24) + (t.unregistered ? dim(' (unreg.)') : ''),
         trunc(t.api === DECLARATIVE_API_LABEL ? '<form> declarative' : t.api, 22),
         t.source + by,
         trunc(params || '-', 26),
-        hints || '-',
+        trunc(hints || '-', 22),
+        risk,
         worst ? paint(color, SEV_COLOR[worst], worst) : paint(color, '32', 'OK'),
       ];
     });
-    out.push(renderTable(['Tool', 'API', 'Method', 'Params', 'Annotations', 'Worst'], rows, [32, 22, 24, 26, 22, 9], color));
+    out.push(renderTable(['Tool', 'API', 'Method', 'Params', 'Annotations', 'Risk class', 'Worst'], rows, [32, 22, 24, 20, 22, 13, 9], color));
   }
   out.push('');
+
+  const ex = result.execution;
+  if (ex && ex.mode === 'active' && ex.skippedTools.length) {
+    out.push(b(`Not executed (${ex.skippedTools.length})`));
+    for (const sk of ex.skippedTools) out.push(`  • ${sk.name}: ${dim(sk.reason)}`);
+    out.push('');
+  }
+  if (ex && ex.blockedRequests.length) {
+    out.push(b(`Blocked state-changing requests (${ex.blockedRequests.length}) ${dim('— never reached the server')}`));
+    for (const r of ex.blockedRequests.slice(0, 10)) out.push(`  • ${r.tool}: ${r.method} ${r.url}`);
+    out.push('');
+  }
 
   if (result.clobberEvents.length) {
     out.push(b(`Tool overwrite / clobbering events (${result.clobberEvents.length})`));
@@ -99,23 +112,55 @@ export function formatTable(result: ScanResult, opts: { color?: boolean; width?:
     out.push('');
   }
 
+  if (result.inventoryDiff) {
+    const d = result.inventoryDiff;
+    out.push(b(`Inventory compared with ${d.comparedWith}`) + dim(` — ${d.unchanged} unchanged`));
+    if (d.added.length) out.push(`  + added:   ${d.added.join(', ')}`);
+    if (d.removed.length) out.push(`  - removed: ${d.removed.join(', ')}`);
+    for (const c of d.changed) out.push(`  ~ changed: ${c.name} (${c.fields.join(', ')})`);
+    out.push('');
+  }
+
+  if (result.chains) {
+    const c = result.chains;
+    const executed = c.runs.filter((r) => r.status === 'executed').length;
+    out.push(b(`Attack chains (${c.generated} generated, ${executed} executed)`) + dim(` — ${c.graph.edges.length} data edge(s) between tools`));
+    for (const r of c.runs) {
+      const mark = r.findings.length ? paint(color, '1;31', '✗') : r.status === 'executed' ? paint(color, '32', '✓') : dim('–');
+      out.push(`  ${mark} ${r.spec.steps.map((st) => st.tool).join(' → ')} ${dim(`[${r.spec.kind}]`)} ${r.status === 'executed' ? r.verdict : dim(`${r.status}: ${r.reason ?? ''}`)}`);
+    }
+    out.push('');
+  }
+
+  if (result.authz) {
+    const a = result.authz;
+    const leaks = a.tests.filter((t) => t.outcome === 'leak').length;
+    out.push(b(`Authorization (${a.identities.map((i) => i.name).concat(a.anonymous ? ['anonymous'] : []).join(', ')})`) + dim(` — ${a.tests.length} cross-identity call(s), ${leaks} leak(s)`));
+    for (const i of a.identities) out.push(`  • ${i.name}: ${i.tools.length} tool(s), ${i.harvestedIds} identifier(s) harvested${i.ownMarkersSeen ? '' : paint(color, '33', ', own markers never seen')}`);
+    for (const w of a.warnings) out.push(paint(color, '33', `  ! ${w}`));
+    out.push('');
+  }
+
   // Findings
   out.push(b(`Findings (${result.findings.length})`));
   if (result.findings.length === 0) {
     out.push(paint(color, '32', '  No findings.'));
   } else {
-    const fixed = 10 + 14 + 22 + 16 + 3 * 6;
+    const fixed = 10 + 14 + 11 + 22 + 16 + 3 * 7;
     const payloadW = Math.max(20, Math.floor((width - fixed) * 0.4));
     const titleW = Math.max(24, width - fixed - payloadW);
     const rows = result.findings.map((f) => [
       paint(color, SEV_COLOR[f.severity], f.severity),
       f.ruleId,
+      f.confidence ?? '-',
       trunc(f.title, titleW),
       trunc(f.tool ?? '(page)', 22),
       trunc(f.parameter ?? '-', 16),
       trunc(f.payload ?? f.evidence ?? '-', payloadW),
     ]);
-    out.push(renderTable(['Severity', 'Rule', 'Finding', 'Tool', 'Parameter', 'Payload / evidence'], rows, [8, 13, titleW, 22, 16, payloadW], color));
+    out.push(
+      renderTable(['Severity', 'Rule', 'Confidence', 'Finding', 'Tool', 'Parameter', 'Payload / evidence'], rows, [8, 13, 10, titleW, 22, 16, payloadW], color),
+    );
   }
   out.push('');
 
@@ -143,7 +188,10 @@ export function formatTable(result: ScanResult, opts: { color?: boolean; width?:
     `${b('Summary:')} ` +
       SEVERITY_ORDER.map((sev) => paint(color, s[sev] ? SEV_COLOR[sev] : '90', `${sev} ${s[sev]}`)).join(dim('  ·  ')),
   );
-  out.push(dim('Use --format html for a shareable report, json for full evidence, or sarif for GitHub Code Scanning.'));
+  if (!ex || ex.mode === 'passive') {
+    out.push(dim('Passive scan: tools were not executed. Use --active on a test environment to fuzz execute() handlers.'));
+  }
+  out.push(dim('Use --format html or markdown for a shareable report, json for full evidence, or sarif for GitHub Code Scanning.'));
   out.push('');
   return out.join('\n');
 }

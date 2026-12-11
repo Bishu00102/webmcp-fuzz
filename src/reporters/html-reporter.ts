@@ -1,4 +1,6 @@
 import { DECLARATIVE_API_LABEL } from '../config/spec-constants';
+import { annotationHints, modeLabel } from './common';
+import { SURFACE_CSS, surfaceModel, surfaceSvg } from './surface';
 import { RULES } from '../fuzzer/rules';
 import type { DiscoveredTool, Finding, ScanResult, Severity } from '../types';
 import { SEVERITY_ORDER } from '../types';
@@ -41,7 +43,7 @@ function apiLabel(t: DiscoveredTool): string {
 
 function toolRow(t: DiscoveredTool, findings: Finding[]): string {
   const a = t.annotations || {};
-  const hints = ['readOnlyHint', 'destructiveHint', 'openWorldHint'].filter((k) => a[k] === true).join(', ') || '—';
+  const hints = annotationHints(a).join(', ') || '—';
   const params = Object.keys(t.inputSchema?.properties ?? {});
   const origin =
     t.api === DECLARATIVE_API_LABEL
@@ -65,9 +67,14 @@ function findingCard(f: Finding, i: number): string {
   <summary>${badge(f.severity)} <span class="rule">${esc(f.ruleId)}</span> <span class="ftitle">${esc(f.title)}</span>
     <span class="where">${f.tool ? `<code>${esc(f.tool)}</code>` : 'page'}${f.parameter ? ` · <code>${esc(f.parameter)}</code>` : ''}</span></summary>
   <div class="body">
+    <p class="muted small">${f.id ? `<code>${esc(f.id)}</code> · ` : ''}confidence: <strong>${esc(f.confidence ?? 'n/a')}</strong> · evidence: ${esc(f.evidenceType ?? 'n/a')}${f.origin ? ` · origin <code>${esc(f.origin)}</code>` : ''}</p>
     <p>${esc(f.description)}</p>
-    ${f.evidence ? `<h4>Evidence</h4><pre>${esc(f.evidence)}</pre>` : ''}
+    ${f.expected ? `<h4>Expected</h4><p>${esc(f.expected)}</p>` : ''}
+    ${f.observed ?? f.evidence ? `<h4>Observed</h4><pre>${esc(f.observed ?? f.evidence)}</pre>` : ''}
+    ${f.impact ? `<h4>Impact</h4><p>${esc(f.impact)}</p>` : ''}
     ${f.payload ? `<h4>Reproduction input</h4><pre>${esc(f.payload)}</pre>` : ''}
+    ${f.reproduction?.steps?.length ? `<h4>Reproduction steps (${esc(f.reproduction.mode)})</h4><ol>${f.reproduction.steps.map((st) => `<li>${esc(st)}</li>`).join('')}</ol>` : ''}
+    ${f.regressionTest ? `<h4>Regression test</h4><pre>${esc(f.regressionTest)}</pre>` : ''}
     <h4>Remediation</h4>
     <p>${esc(f.remediation)}</p>
     ${f.remediationSnippet ? `<pre class="snippet"><code>${esc(f.remediationSnippet)}</code></pre>` : ''}
@@ -136,6 +143,42 @@ const JS = `
 })();
 `;
 
+function extraSections(result: ScanResult): string {
+  const out: string[] = [];
+  const d = result.inventoryDiff;
+  if (d) {
+    out.push(`<h2>Inventory changes since <code>${esc(d.comparedWith)}</code></h2>
+<div class="panel"><table><thead><tr><th>Change</th><th>Tool</th><th>Fields</th></tr></thead><tbody>
+${d.added.map((n) => `<tr><td>added</td><td><code>${esc(n)}</code></td><td>-</td></tr>`).join('')}
+${d.removed.map((n) => `<tr><td>removed</td><td><code>${esc(n)}</code></td><td>-</td></tr>`).join('')}
+${d.changed.map((c) => `<tr><td>changed</td><td><code>${esc(c.name)}</code></td><td>${esc(c.fields.join(', '))}</td></tr>`).join('')}
+<tr><td class="muted">unchanged</td><td class="muted" colspan="2">${esc(d.unchanged)} tool(s)</td></tr>
+</tbody></table></div>`);
+  }
+  const c = result.chains;
+  if (c) {
+    out.push(`<h2>Attack chains (${esc(c.generated)} generated)</h2>
+<div class="panel"><table><thead><tr><th>Chain</th><th>Kind</th><th>Status</th><th>Verdict</th></tr></thead><tbody>
+${c.runs
+  .map(
+    (r) => `<tr><td><code>${esc(r.spec.steps.map((s) => s.tool).join(' → '))}</code></td><td>${esc(r.spec.kind)}</td><td>${esc(r.status)}${r.reason ? `<br><span class="muted small">${esc(r.reason)}</span>` : ''}</td><td>${r.findings.length ? `<strong>${esc(r.verdict)}</strong>` : esc(r.verdict)}</td></tr>`,
+  )
+  .join('\n')}
+</tbody></table></div>`);
+  }
+  const a = result.authz;
+  if (a) {
+    const leaks = a.tests.filter((t) => t.outcome === 'leak');
+    out.push(`<h2>Authorization tests</h2>
+<p class="muted small">${esc(a.tests.length)} cross-identity call(s) as ${esc(a.identities.map((i) => i.name).concat(a.anonymous ? ['anonymous'] : []).join(', '))}; ${esc(leaks.length)} returned another identity's private data.</p>
+<div class="panel"><table><thead><tr><th>Identity</th><th>Tools</th><th>Identifiers harvested</th><th>Own markers seen</th></tr></thead><tbody>
+${a.identities.map((i) => `<tr><td>${esc(i.name)}</td><td class="small">${esc(i.tools.join(', '))}</td><td>${esc(i.harvestedIds)}</td><td>${i.ownMarkersSeen ? 'yes' : '<strong>no</strong>'}</td></tr>`).join('\n')}
+</tbody></table></div>
+${a.warnings.map((w) => `<p class="small" style="color:var(--med)">${esc(w)}</p>`).join('')}`);
+  }
+  return out.join('\n');
+}
+
 /** Standalone, zero-dependency HTML audit report. */
 export function formatHtml(result: ScanResult): string {
   const s = result.stats.findingsBySeverity;
@@ -144,6 +187,12 @@ export function formatHtml(result: ScanResult): string {
   const apis = [...new Set(result.tools.map((t) => t.api))];
   const headerRemediations = result.findings.filter((f) => f.ruleId.startsWith('WMCP-POL-'));
 
+  const model = surfaceModel(result);
+  const surface = model.nodes.length
+    ? `<h2>Attack surface</h2>
+<div class="panel" style="padding:10px">${surfaceSvg(model)}
+<div class="legend muted small"><span><i style="background:var(--sv-cons)"></i>consequential</span><span><i style="background:var(--sv-ro)"></i>read-only</span><span><i style="background:var(--sv-unc)"></i>unclassified / not classified</span><span>outline = worst finding</span><span>dashed arrow = data edge between tools</span><span style="color:var(--crit)">red arrow = chain with a finding</span><span>columns = trust boundaries</span></div></div>`
+    : '';
   const clobbers = result.clobberEvents.length
     ? `<h2>Tool overwrite / clobbering events (${result.clobberEvents.length})</h2>
 <div class="panel"><table><thead><tr><th>Tool</th><th>Change</th><th>Previously registered by</th><th>Changed by</th></tr></thead><tbody>
@@ -164,7 +213,7 @@ ${result.clobberEvents
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
 <title>WebMCP Audit Report</title>
-<style>${CSS}</style>
+<style>${CSS}${SURFACE_CSS}</style>
 </head>
 <body>
 <main>
@@ -175,7 +224,7 @@ ${result.clobberEvents
       <span>Target: <code>${esc(result.target)}</code></span>
       <span>HTTP ${esc(result.httpStatus ?? '?')}</span>
       <span>${esc(result.finishedAt)}</span>
-      <span>${result.auditOnly ? 'audit-only (no execute() calls)' : `${esc(result.stats.payloadsExecuted)} payloads executed`}</span>
+      <span>${esc(modeLabel(result))}</span>
       <span>webmcp-fuzz v${esc(result.scanner.version)}</span>
     </div>
     <div class="meta muted small">
@@ -203,6 +252,8 @@ ${result.tools.map((t) => toolRow(t, result.findings)).join('\n')}
     : '<p class="muted">No WebMCP tools were registered.</p>'
 }
 ${clobbers}
+${surface}
+${extraSections(result)}
 
 <h2>Findings</h2>
 ${total ? result.findings.map(findingCard).join('\n') : '<p class="muted">No findings.</p>'}

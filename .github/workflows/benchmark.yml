@@ -1,0 +1,31 @@
+# Runs the detection benchmark on demand and keeps the results as an artifact.
+name: Benchmark
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: 'Runs per case'
+        default: '3'
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build && node bench/run.mjs --runs "$RUNS"
+        env:
+          RUNS: ${{ inputs.runs }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-results
+          path: bench/results.json
+      - run: cat bench/RESULTS.md >> "$GITHUB_STEP_SUMMARY"

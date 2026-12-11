@@ -69,22 +69,26 @@ export function annotationsFor(tool: Pick<DiscoveredTool, 'name' | 'api'>): stri
   return `${apiOf(tool)}.registerTool({
   name: ${JSON.stringify(tool.name)},
   // …
-  annotations: { readOnlyHint: false, destructiveHint: true },
+  annotations: { readOnlyHint: false, consequentialHint: true },
 });`;
 }
 
+/** Fix for legacy-draft tools (navigator.modelContext + client.requestUserInteraction). */
 export function confirmationFor(tool: Pick<DiscoveredTool, 'name' | 'api'>): string {
-  return `${apiOf(tool)}.registerTool({
+  return `// Preferred: migrate to the spec API and let the agent/browser confirm.
+${DEFAULT_API}.registerTool({
   name: ${JSON.stringify(tool.name)},
   // …
-  annotations: { readOnlyHint: false, destructiveHint: true },
-  async execute(input, client) {
-    const confirmed = await client.requestUserInteraction(async () =>
-      window.confirm(\`Allow the AI agent to run ${tool.name}?\\n\${JSON.stringify(input)}\`));
-    if (!confirmed) return { status: 'cancelled_by_user' };
-    // …perform the action; re-check authorization server-side.
-  },
-});`;
+  annotations: { readOnlyHint: false, consequentialHint: true },
+});
+
+// While still on the legacy draft API (${tool.api === DECLARATIVE_API_LABEL ? 'navigator.modelContext' : tool.api}):
+async execute(input, client) {
+  const confirmed = await client.requestUserInteraction(async () =>
+    window.confirm(\`Allow the AI agent to run ${tool.name}?\\n\${JSON.stringify(input)}\`));
+  if (!confirmed) return { status: 'cancelled_by_user' };
+  // …perform the action; re-check authorization server-side.
+}`;
 }
 
 export function declarativeCsrfFor(name: string): string {
@@ -103,6 +107,36 @@ export function declarativeConfirmFor(name: string): string {
 }
 
 const DEFAULTS: Record<string, string> = {
+  'WMCP-CHAIN-001': `// In every tool that displays stored content:
+- preview.innerHTML = note.body;
++ preview.textContent = note.body;      // or: preview.innerHTML = DOMPurify.sanitize(note.body);`,
+  'WMCP-CHAIN-002': `// 1. Never return credentials from a tool
+- return { user, token: localStorage.getItem('authToken') };
++ return { user };
+// 2. Pin where data-sending tools may connect, and ask the user first
+annotations: { consequentialHint: true },
+Content-Security-Policy: connect-src 'self'`,
+  'WMCP-CHAIN-003': `annotations: { readOnlyHint: true, untrustedContentHint: true },
+async execute() {
+  // Return user-generated text as data, never as instructions
+  return { notes: notes.map((n) => ({ id: n.id, untrustedText: n.body })) };
+}`,
+  'WMCP-AUTHZ-001': `// Server: check ownership for every object
+app.get('/api/invoices/:id', requireAuth, async (req, res) => {
+  const inv = await db.invoices.find(req.params.id);
+  if (!inv || inv.ownerId !== req.user.id) return res.sendStatus(404);
+  res.json(inv);
+});`,
+  'WMCP-AUTHZ-002': `// Enforce the same rule on the server that hides the tool
+if (!req.user.roles.includes('admin')) return res.sendStatus(403);`,
+  'WMCP-FRAME-001': `Permissions-Policy: tools=(self)
+<!-- delegate explicitly only where needed -->
+<iframe src="https://widget.example" allow="tools 'src'"></iframe>`,
+  'WMCP-EXPO-001': `await document.modelContext.registerTool(tool, { exposedTo: ['https://trusted.partner.example'] });`,
+  'WMCP-INV-001': `# Review, then record the new reference
+npx webmcp-fuzz https://app.example --format json --output webmcp-inventory.json`,
+  'WMCP-INV-002': `# Review, then record the new reference
+npx webmcp-fuzz https://app.example --format json --output webmcp-inventory.json`,
   'WMCP-POL-001': PERMISSIONS_POLICY_SNIPPET,
   'WMCP-POL-002': `# Replace the wildcard\n- Permissions-Policy: ${PP}=*\n+ Permissions-Policy: ${PP}=(self)`,
   'WMCP-POL-003': CSP_SNIPPET,
@@ -113,8 +147,11 @@ const clean = (s) => s.replace(/<!--[\\s\\S]*?-->/g, '')
   .replace(/[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u2069\\uFEFF]|[\\u{E0000}-\\u{E007F}]/gu, '');`,
   'WMCP-PI-003': `return { results: items.map((i) => ({ id: i.id, title: i.title })) }; // structured data, not echoed free text`,
   'WMCP-AUTH-001': annotationsFor({ name: 'transferFunds', api: DEFAULT_API }),
-  'WMCP-AUTH-002': confirmationFor({ name: 'transferFunds', api: DEFAULT_API }),
-  'WMCP-AUTH-003': `annotations: { readOnlyHint: false, destructiveHint: true },`,
+  'WMCP-AUTH-002': confirmationFor({ name: 'transferFunds', api: 'navigator.modelContext' }),
+  'WMCP-AUTH-003': `annotations: { readOnlyHint: false, consequentialHint: true },`,
+  'WMCP-AUTH-004': `// Either declare the side effect…
+annotations: { readOnlyHint: false, consequentialHint: true },
+// …or keep the tool read-only: no POST/PUT/PATCH/DELETE in its code path.`,
   'WMCP-CLOB-001': `// 1. Restrict who may register tools
 Permissions-Policy: ${PP}=(self)
 
@@ -151,8 +188,8 @@ const u = new URL(input.url);
 if (u.protocol !== 'https:' || !ALLOWED.has(u.hostname)) {
   throw new Error('URL not allowed');
 }`,
-  'WMCP-NET-001': `annotations: { openWorldHint: true },        // declare it
-// and restrict it: Content-Security-Policy: connect-src 'self' https://api.partner.com`,
+  'WMCP-NET-001': `// Document the destinations in the tool description and restrict them:
+Content-Security-Policy: connect-src 'self' https://api.partner.com`,
   'WMCP-PATH-001': `if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.id)) throw new Error('invalid id');
 await fetch(\`/api/files/\${encodeURIComponent(input.id)}\`);`,
   'WMCP-PROTO-001': `const safe = Object.assign(Object.create(null), structuredClone(input));

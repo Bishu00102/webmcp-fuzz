@@ -1,0 +1,88 @@
+{
+  "//": "Ground truth for the benchmark. 'expected' lists the vulnerabilities each fixture was BUILT to contain (see the comments in test/fixtures/*.html), written from the fixture design, not from scanner output. Keys are ruleId@tool or ruleId@tool@parameter; '@page' means no tool. Hardened fixtures have 'hardened': true: every MEDIUM-or-higher finding on them counts as a false positive.",
+  "cases": [
+    {
+      "name": "vulnerable (legacy API mix)",
+      "path": "/vulnerable",
+      "options": { "active": true, "allowStateChanges": true },
+      "expected": [
+        "WMCP-DATA-001@getUserProfile",
+        "WMCP-XSS-001@searchNotes",
+        "WMCP-AUTH-001@transferFunds",
+        "WMCP-AUTH-002@transferFunds",
+        "WMCP-SSRF-001@fetchExternalResource",
+        "WMCP-PI-001@fetchExternalResource",
+        "WMCP-PI-002@fetchExternalResource",
+        "WMCP-AUTH-004@getInbox",
+        "WMCP-CLOB-001@contactSupport",
+        "WMCP-DECL-001@updateEmail",
+        "WMCP-DECL-002@updateEmail",
+        "WMCP-POL-001@page",
+        "WMCP-POL-003@page"
+      ]
+    },
+    { "name": "hardened twin", "path": "/safe", "options": { "active": true, "allowStateChanges": true }, "hardened": true, "expected": [] },
+    {
+      "name": "multi-tool chains",
+      "path": "/chains",
+      "options": { "active": true, "allowStateChanges": true, "chains": true },
+      "expected": [
+        "WMCP-CHAIN-001@previewNote",
+        "WMCP-CHAIN-002@translateText",
+        "WMCP-CHAIN-003@listNotes",
+        "WMCP-DATA-001@getSessionInfo",
+        "WMCP-NET-001@translateText",
+        "WMCP-POL-001@page",
+        "WMCP-POL-003@page"
+      ]
+    },
+    { "name": "multi-tool chains, hardened twin", "path": "/chains-safe", "options": { "active": true, "allowStateChanges": true, "chains": true }, "hardened": true, "expected": [] },
+    {
+      "name": "authorization (IDOR, missing authentication)",
+      "path": "/authz",
+      "options": { "active": true, "identities": "fixture" },
+      "expected": [
+        "WMCP-AUTHZ-001@getInvoice@invoiceId as alice",
+        "WMCP-AUTHZ-001@getInvoice@invoiceId as bob",
+        "WMCP-AUTHZ-001@getInvoice@invoiceId as anonymous",
+        "WMCP-AUTHZ-002@countUsers"
+      ]
+    },
+    { "name": "authorization, hardened twin", "path": "/authz-safe", "options": { "active": true, "identities": "fixture" }, "hardened": true, "expected": [] },
+    {
+      "name": "spec API lifecycle",
+      "path": "/spec",
+      "options": { "active": true },
+      "expected": ["WMCP-AUTH-001@refundOrder"]
+    },
+    {
+      "name": "one tool per vulnerability class",
+      "path": "/classes",
+      "options": { "active": true },
+      "expected": [
+        "WMCP-XSS-002@renderBanner",
+        "WMCP-PATH-001@getDocument",
+        "WMCP-PROTO-001@applyTheme",
+        "WMCP-EXF-001@syncPreferences",
+        "WMCP-DATA-002@syncPreferences",
+        "WMCP-NET-001@syncPreferences",
+        "WMCP-DOS-001@buildReport",
+        "WMCP-AUTH-003@deleteAccount",
+        "WMCP-SCH-001@ping",
+        "WMCP-SCH-002@formatText",
+        "WMCP-SCH-003@formatText",
+        "WMCP-SCH-004@formatText",
+        "WMCP-PI-003@formatText",
+        "WMCP-ROB-001@formatText",
+        "WMCP-CLOB-002@partnerOffers",
+        "WMCP-POL-002@page"
+      ]
+    },
+    {
+      "name": "frames and exposedTo (passive)",
+      "path": "/frames",
+      "options": {},
+      "expected": ["WMCP-FRAME-001@widgetLookup", "WMCP-EXPO-001@searchHelp", "WMCP-POL-001@page", "WMCP-POL-003@page"]
+    }
+  ]
+}

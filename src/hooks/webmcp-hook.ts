@@ -14,11 +14,18 @@ import { HOOK_CONFIG, HookConfig } from '../config/spec-constants';
  * built from src/config/spec-constants.ts.
  *
  * What it does:
- *  - Wraps (or polyfills, if absent) every configured entry point
- *    (`document.modelContext`, `navigator.modelContext`) so that
- *    `registerTool`, `unregisterTool`, `provideContext` and `clearContext`
- *    feed ONE normalized `window.__WEBMCP_FUZZ_REGISTRY__`, with a live
- *    reference to each tool's `execute(input, client)` function.
+ *  - Wraps (or polyfills, if absent) every configured entry point so that
+ *    registrations feed ONE normalized `window.__WEBMCP_FUZZ_REGISTRY__`,
+ *    with a live reference to each tool's `execute` function:
+ *      - `document.modelContext` (spec): `registerTool(tool, {signal, exposedTo})`
+ *        returns a Promise; the polyfill applies the spec's validation
+ *        (InvalidStateError / SecurityError), unregisters on signal abort and
+ *        fires `toolchange`. A native object is wrapped method by method,
+ *        calling the originals captured before wrapping.
+ *      - legacy draft (`navigator.modelContext`, `unregisterTool`,
+ *        `provideContext`, `clearContext`): synchronous, overwrite semantics.
+ *  - Keeps a lifecycle log (`__WEBMCP_FUZZ_LIFECYCLE__`) of registrations,
+ *    rejections, unregistrations, replacements and clears.
  *  - Records who made each call (document.currentScript / stack → script
  *    URL and origin) and logs every overwrite/removal of an existing tool
  *    for tool overwrite / clobbering detection.
@@ -30,7 +37,10 @@ import { HOOK_CONFIG, HookConfig } from '../config/spec-constants';
  *    MutationObserver that notices payload markup landing in the DOM.
  *  - Exposes `window.__WEBMCP_FUZZ_LIST__()` and
  *    `window.__WEBMCP_FUZZ_RUN__(name, inputJson, timeoutMs, settleMs)`
- *    for the Node-side scanner.
+ *    for the Node-side scanner. RUN passes `{ signal, requestUserInteraction }`
+ *    as execute's second argument (spec signal + legacy client) and aborts the
+ *    signal on timeout. The scanner only calls RUN when its execution policy
+ *    allows (see src/safety/policy.ts).
  */
 export function webmcpHookMain(cfg: HookConfig): void {
   const w: any = window as any;
@@ -67,6 +77,7 @@ export function webmcpHookMain(cfg: HookConfig): void {
     native: false,
     nativeEntryPoints: [] as string[],
     clobbers: [] as any[],
+    lifecycle: [] as any[],
     monitor,
   };
   Object.defineProperty(w, '__WEBMCP_FUZZ_REGISTRY__', { value: registry, enumerable: false });
@@ -115,16 +126,27 @@ export function webmcpHookMain(cfg: HookConfig): void {
     registry.clobbers.push({ kind, name, api, method, by, previous: summarize(prev), definitionChanged: changed });
   };
 
+  const logLife = (kind: string, name: unknown, api: string, method: string, by: any, error?: string) => {
+    if (registry.lifecycle.length > 500) return;
+    registry.lifecycle.push({ kind, name: clip(typeof name === 'string' ? name : String(name), 200), api, method, ts: now(), by, error });
+  };
+
   // ---------------------------------------------------------------------------
   // modelContext capture / polyfill (every configured entry point)
   // ---------------------------------------------------------------------------
-  const capture = (def: any, source: string, api: string, by: any) => {
+  const capture = (def: any, source: string, api: string, by: any, extra: any = {}) => {
     if (!def || typeof def !== 'object' || typeof def.name !== 'string') return;
     let schema: any = null;
     try {
       schema = def.inputSchema === undefined ? null : JSON.parse(JSON.stringify(def.inputSchema));
     } catch {
       schema = null;
+    }
+    let outputSchema: any;
+    try {
+      outputSchema = def.outputSchema === undefined ? undefined : JSON.parse(JSON.stringify(def.outputSchema));
+    } catch {
+      outputSchema = undefined;
     }
     let annotations: any = {};
     try {
@@ -141,7 +163,9 @@ export function webmcpHookMain(cfg: HookConfig): void {
     const meta = {
       name: def.name,
       description: typeof def.description === 'string' ? def.description : '',
+      title: typeof def.title === 'string' ? def.title : undefined,
       inputSchema: schema,
+      outputSchema,
       annotations,
       api,
       source,
@@ -150,6 +174,9 @@ export function webmcpHookMain(cfg: HookConfig): void {
       executeSource: src.slice(0, 4000),
       unregistered: false,
       registeredAt: by.ts,
+      apiFlavor: extra.flavor || 'legacy-draft',
+      exposedTo: Array.isArray(extra.exposedTo) && extra.exposedTo.length ? extra.exposedTo.map(String) : undefined,
+      hasAbortSignal: !!extra.hasAbortSignal,
     };
     const prev = registry.tools[def.name];
     if (prev && !prev.meta.unregistered) {
@@ -158,6 +185,9 @@ export function webmcpHookMain(cfg: HookConfig): void {
         prev.meta.description !== meta.description ||
         JSON.stringify(prev.meta.inputSchema) !== JSON.stringify(schema);
       recordClobber('overwrite', def.name, api, source, by, prev, changed);
+      logLife('replaced', def.name, api, source, by);
+    } else {
+      logLife('registered', def.name, api, source, by);
     }
     registry.tools[def.name] = { def, execute: def.execute, meta };
   };
@@ -168,35 +198,144 @@ export function webmcpHookMain(cfg: HookConfig): void {
   };
 
   const M = cfg.methods;
-  const makeHooked = (api: string, target: any) => {
-    const call = (m: string, args: any[]) =>
-      target && typeof target[m] === 'function' ? target[m].apply(target, args) : undefined;
-    const hooked: any = {
-      [M.registerTool](def: any) {
-        capture(def, 'registerTool', api, callerInfo());
-        const ret: any = call(M.registerTool, [def]);
-        const name = def && def.name;
-        // Spec drafts return a registration handle with unregister().
-        if (ret && typeof ret.unregister === 'function') {
-          const u = ret.unregister.bind(ret);
-          ret.unregister = () => {
-            markUnregistered(name);
-            return u();
-          };
-          return ret;
+  const NAME_RE = new RegExp(cfg.toolNamePattern);
+  const trustworthyOrigin = (o: string): boolean => {
+    try {
+      const u = new URL(o);
+      if (u.protocol === 'https:' || u.protocol === 'wss:') return true;
+      const h = u.hostname.replace(/^\[|\]$/g, '');
+      return (u.protocol === 'http:' || u.protocol === 'ws:') && (h === 'localhost' || h.endsWith('.localhost') || h === '::1' || /^127\./.test(h));
+    } catch {
+      return false;
+    }
+  };
+
+  const makeHooked = (api: string, target: any, fireChange: () => void) => {
+    // Capture the browser's own methods BEFORE they are replaced: looking them up
+    // on `target` at call time would find our wrappers and recurse forever.
+    const orig: any = Object.create(null);
+    if (target) {
+      for (const k of Object.values(M)) {
+        try {
+          if (typeof target[k] === 'function') orig[k] = target[k];
+        } catch {
+          /* ignore */
         }
-        return ret !== undefined ? ret : { unregister: () => hooked[M.unregisterTool](name) };
+      }
+    }
+    const call = (m: string, args: any[]) => (typeof orig[m] === 'function' ? orig[m].apply(target, args) : undefined);
+    const isSpec = api === cfg.specEntryPoint;
+
+    // Spec unregistration path: aborting the registration's signal.
+    const watchSignal = (def: any, signal: any) => {
+      if (!signal || typeof signal.addEventListener !== 'function') return;
+      signal.addEventListener(
+        'abort',
+        () => {
+          const t = registry.tools[def.name];
+          if (!t || t.def !== def || t.meta.unregistered) return;
+          const by = callerInfo();
+          const regOrigin = t.meta.registration && t.meta.registration.scriptOrigin;
+          if (by.scriptOrigin && regOrigin && by.scriptOrigin !== regOrigin) {
+            recordClobber('unregistered', def.name, api, 'signal.abort', by, t, false);
+          }
+          markUnregistered(def.name);
+          logLife('unregistered', def.name, api, 'signal.abort', by);
+          fireChange();
+        },
+        { once: true },
+      );
+    };
+
+    /** registerTool() with the spec's validation and Promise semantics. */
+    const specRegister = (def: any, options: any) => {
+      const by = callerInfo();
+      const name = def && def.name;
+      const reject = (errName: string, msg: string, reason?: any) => {
+        logLife('rejected', name, api, 'registerTool', by, errName);
+        return Promise.reject(reason !== undefined ? reason : new DOMException(msg, errName));
+      };
+      if (!def || typeof def !== 'object') return reject('TypeError', 'tool must be an object', new TypeError('tool must be an object'));
+      if (typeof def.execute !== 'function') return reject('TypeError', 'execute is required', new TypeError('execute is required'));
+      if (typeof name !== 'string' || !NAME_RE.test(name)) return reject('InvalidStateError', `invalid tool name ${JSON.stringify(name)}`);
+      const existing = registry.tools[name];
+      if (existing && !existing.meta.unregistered) return reject('InvalidStateError', `a tool named "${name}" is already registered`);
+      if (typeof def.description !== 'string' || def.description === '') return reject('InvalidStateError', 'description must not be empty');
+      const signal = options && options.signal;
+      if (signal && signal.aborted) return reject(signal.reason && signal.reason.name ? String(signal.reason.name) : 'AbortError', 'signal already aborted', signal.reason);
+      const exposedTo = options && Array.isArray(options.exposedTo) ? options.exposedTo : [];
+      for (const o of exposedTo) {
+        if (!trustworthyOrigin(String(o))) return reject('SecurityError', `exposedTo origin ${String(o)} is not potentially trustworthy`);
+      }
+      capture(def, 'registerTool', api, by, { flavor: 'spec', exposedTo, hasAbortSignal: !!signal });
+      watchSignal(def, signal);
+      fireChange();
+      return new Promise((resolve) => setTimeout(() => resolve(undefined), 0));
+    };
+
+    /** Native spec implementation: record what the browser accepted or rejected. */
+    const nativeSpecRegister = (def: any, options: any) => {
+      const by = callerInfo();
+      const name = def && def.name;
+      let p: any;
+      try {
+        p = call(M.registerTool, [def, options]);
+      } catch (e: any) {
+        logLife('rejected', name, api, 'registerTool', by, e && e.name ? String(e.name) : 'Error');
+        throw e;
+      }
+      return Promise.resolve(p).then(
+        (v: any) => {
+          const signal = options && options.signal;
+          capture(def, 'registerTool', api, by, {
+            flavor: 'spec',
+            exposedTo: options && Array.isArray(options.exposedTo) ? options.exposedTo : [],
+            hasAbortSignal: !!signal,
+          });
+          watchSignal(def, signal);
+          return v;
+        },
+        (e: any) => {
+          logLife('rejected', name, api, 'registerTool', by, e && e.name ? String(e.name) : 'Error');
+          throw e;
+        },
+      );
+    };
+
+    /** Legacy-draft registerTool(): synchronous, last registration wins, returns a handle. */
+    const legacyRegister = (def: any) => {
+      capture(def, 'registerTool', api, callerInfo(), { flavor: 'legacy-draft' });
+      const ret: any = call(M.registerTool, [def]);
+      const name = def && def.name;
+      if (ret && typeof ret.unregister === 'function') {
+        const u = ret.unregister.bind(ret);
+        ret.unregister = () => {
+          markUnregistered(name);
+          logLife('unregistered', name, api, 'handle.unregister', callerInfo());
+          return u();
+        };
+        return ret;
+      }
+      return ret !== undefined ? ret : { unregister: () => hooked[M.unregisterTool](name) };
+    };
+
+    const hooked: any = {
+      [M.registerTool](def: any, options?: any) {
+        if (!isSpec) return legacyRegister(def);
+        return typeof orig[M.registerTool] === 'function' ? nativeSpecRegister(def, options) : specRegister(def, options);
       },
       [M.unregisterTool](name: string) {
         const t = registry.tools[name];
+        const by = callerInfo();
         if (t && !t.meta.unregistered) {
-          const by = callerInfo();
           const regOrigin = t.meta.registration && t.meta.registration.scriptOrigin;
           if (by.scriptOrigin && regOrigin && by.scriptOrigin !== regOrigin) {
             recordClobber('unregistered', name, api, 'unregisterTool', by, t, false);
           }
+          logLife('unregistered', name, api, 'unregisterTool', by);
         }
         markUnregistered(name);
+        fireChange();
         return call(M.unregisterTool, [name]);
       },
       [M.provideContext](ctx: any) {
@@ -210,18 +349,24 @@ export function webmcpHookMain(cfg: HookConfig): void {
           if (t.meta.source === 'provideContext' && !t.meta.unregistered && !incoming.has(k)) {
             recordClobber('removed', k, api, 'provideContext', by, t, false);
             markUnregistered(k);
+            logLife('unregistered', k, api, 'provideContext', by);
           }
         }
-        for (const t of tools) capture(t, 'provideContext', api, by);
+        for (const t of tools) capture(t, 'provideContext', api, by, { flavor: 'legacy-draft' });
+        fireChange();
         return call(M.provideContext, [ctx]);
       },
       [M.clearContext]() {
         const by = callerInfo();
         for (const k of Object.keys(registry.tools)) {
           const t = registry.tools[k];
-          if (!t.meta.unregistered) recordClobber('cleared', k, api, 'clearContext', by, t, false);
+          if (!t.meta.unregistered) {
+            recordClobber('cleared', k, api, 'clearContext', by, t, false);
+            logLife('cleared', k, api, 'clearContext', by);
+          }
           markUnregistered(k);
         }
+        fireChange();
         return call(M.clearContext, []);
       },
     };
@@ -238,11 +383,15 @@ export function webmcpHookMain(cfg: HookConfig): void {
     } catch {
       existing = undefined;
     }
-    const hooked = makeHooked(entry, existing);
     if (existing) {
       registry.native = true;
       registry.nativeEntryPoints.push(entry);
+      // Native objects fire their own toolchange events.
+      const hooked = makeHooked(entry, existing, () => undefined);
       for (const k of Object.keys(hooked)) {
+        // Only wrap methods the browser actually implements, so page feature
+        // detection (e.g. `'provideContext' in document.modelContext`) is unchanged.
+        if (typeof existing[k] !== 'function') continue;
         try {
           Object.defineProperty(existing, k, { value: hooked[k], configurable: true, writable: true });
         } catch {
@@ -250,10 +399,30 @@ export function webmcpHookMain(cfg: HookConfig): void {
         }
       }
     } else {
-      // Polyfill so sites that feature-detect still register their tools.
-      const poly: any = Object.create(null);
-      for (const k of Object.keys(hooked)) poly[k] = hooked[k];
-      poly[Symbol.toStringTag] = 'ModelContext';
+      // Polyfill so sites that feature-detect still register their tools. It is an
+      // EventTarget that fires "toolchange" like the spec's ModelContext. Legacy-draft
+      // methods stay available so pages written for older drafts can be tested.
+      const poly: any = new EventTarget();
+      let onchange: any = null;
+      Object.defineProperty(poly, 'ontoolchange', {
+        get: () => onchange,
+        set: (v: any) => {
+          onchange = typeof v === 'function' ? v : null;
+        },
+        configurable: true,
+      });
+      const fire = () => {
+        try {
+          const ev = new Event('toolchange');
+          poly.dispatchEvent(ev);
+          if (onchange) onchange.call(poly, ev);
+        } catch {
+          /* listener errors are the page's problem */
+        }
+      };
+      const hooked = makeHooked(entry, undefined, fire);
+      for (const k of Object.keys(hooked)) Object.defineProperty(poly, k, { value: hooked[k], configurable: true, writable: true });
+      Object.defineProperty(poly, Symbol.toStringTag, { value: 'ModelContext' });
       try {
         Object.defineProperty(Object.getPrototypeOf(host), prop, {
           get: () => poly,
@@ -487,6 +656,10 @@ export function webmcpHookMain(cfg: HookConfig): void {
     enumerable: false,
     value: () => registry.clobbers.slice(),
   });
+  Object.defineProperty(w, '__WEBMCP_FUZZ_LIFECYCLE__', {
+    enumerable: false,
+    value: () => registry.lifecycle.slice(),
+  });
 
   const safeStringify = (v: unknown): string => {
     if (v === undefined) return 'undefined';
@@ -532,7 +705,12 @@ export function webmcpHookMain(cfg: HookConfig): void {
       monitor.mutations = 0;
       monitor.active = true;
 
+      // Spec: execute(input, { signal }). Legacy drafts: execute(input, client) with
+      // client.requestUserInteraction(). One object satisfies both; the signal is
+      // aborted when the call times out.
+      const ac = new AbortController();
       const client = {
+        signal: ac.signal,
         requestUserInteraction: async (cb?: any) => {
           monitor.userInteraction = true;
           log('user-interaction', 'client.requestUserInteraction() called');
@@ -551,6 +729,11 @@ export function webmcpHookMain(cfg: HookConfig): void {
         const r = await Promise.race([p, timeout]);
         if (r === TIMEOUT) {
           out.timedOut = true;
+          try {
+            ac.abort(new DOMException('webmcp-fuzz call timeout', 'TimeoutError'));
+          } catch {
+            /* ignore */
+          }
         } else {
           out.ok = true;
           out.result = safeStringify(r);

@@ -180,6 +180,17 @@ export function mutationImpact(name: string): { verb: string; severity: Severity
   return null;
 }
 
+/** True when a tool came from a pre-spec draft API (navigator.modelContext, provideContext…). */
+export function isLegacyTool(tool: Pick<DiscoveredTool, 'api' | 'apiFlavor' | 'source'>): boolean {
+  if (tool.apiFlavor) return tool.apiFlavor === 'legacy-draft';
+  return tool.api === 'navigator.modelContext' || tool.source === 'provideContext';
+}
+
+/** Whether annotations declare the tool consequential (spec) or destructive (legacy MCP). */
+export function declaresConsequential(a: DiscoveredTool['annotations'] | undefined): boolean {
+  return !!a && (a.consequentialHint === true || a.destructiveHint === true);
+}
+
 export function checkMutation(tool: DiscoveredTool): Finding[] {
   const impact = mutationImpact(tool.name);
   if (!impact) return [];
@@ -195,7 +206,7 @@ export function checkMutation(tool: DiscoveredTool): Finding[] {
         remediationSnippet: annotationsFor(tool),
       }),
     );
-  } else if (a.destructiveHint !== true) {
+  } else if (!declaresConsequential(a)) {
     findings.push(
       makeFinding('WMCP-AUTH-001', {
         tool: tool.name,
@@ -205,7 +216,9 @@ export function checkMutation(tool: DiscoveredTool): Finding[] {
       }),
     );
   }
-  if (!tool.usesUserInteraction) {
+  // requestUserInteraction() only exists in the legacy draft API; the spec has no
+  // page-side confirmation primitive, so the check would be a false claim there.
+  if (isLegacyTool(tool) && !tool.usesUserInteraction) {
     findings.push(
       makeFinding('WMCP-AUTH-002', {
         tool: tool.name,

@@ -30,6 +30,7 @@ const ALL_TOOLS = [
   'contactSupport',
   'fetchExternalResource',
   'getAccountSummary',
+  'getInbox',
   'getUserProfile',
   'searchNotes',
   'transferFunds',
@@ -49,13 +50,17 @@ after(async () => {
   if (tmp) await rm(tmp, { recursive: true, force: true });
 });
 
-describe('full scan of the vulnerable fixture (CLI, --format json)', () => {
+// The fixture server is local and owned by the test, so this suite authorizes state changes
+// to exercise every detector, including runtime checks on consequential tools.
+describe('full scan of the vulnerable fixture (CLI, --active --allow-state-changes, --format json)', () => {
   let report;
   let run;
 
   before(async () => {
     const out = path.join(tmp, 'report.json');
-    run = await runCli([`${server.url}/vulnerable`, '--format', 'json', '--output', out, '--quiet', '--no-color']);
+    run = await runCli([
+      `${server.url}/vulnerable`, '--active', '--allow-state-changes', '--format', 'json', '--output', out, '--quiet', '--no-color',
+    ]);
     assert.equal(run.code, 0, `CLI failed:\n${run.stderr}`);
     report = JSON.parse(await readFile(out, 'utf8'));
   });
@@ -80,7 +85,7 @@ describe('full scan of the vulnerable fixture (CLI, --format json)', () => {
   });
 
   test('terminal table and remediation are printed alongside the file report', () => {
-    assert.match(run.stdout, /Discovered tools \(7\)/);
+    assert.match(run.stdout, /Discovered tools \(8\)/);
     assert.match(run.stdout, /CRITICAL/);
     assert.match(run.stdout, /Remediation/);
     assert.match(run.stdout, /clobbering events \(1\)/);
@@ -102,9 +107,9 @@ describe('full scan of the vulnerable fixture (CLI, --format json)', () => {
     assert.match(f.payload, /__WEBMCP_XSS__/);
   });
 
-  test('class 3 — transferFunds lacks destructiveHint and user confirmation', () => {
+  test('class 3 — transferFunds lacks consequentialHint and (legacy API) user confirmation', () => {
     const ids = ruleIds(findingsFor(report, 'transferFunds'));
-    assert.ok(ids.has('WMCP-AUTH-001'), 'missing destructiveHint not reported');
+    assert.ok(ids.has('WMCP-AUTH-001'), 'missing consequentialHint not reported');
     assert.ok(ids.has('WMCP-AUTH-002'), 'missing requestUserInteraction not reported');
     const f = find(report, 'WMCP-AUTH-002', 'transferFunds');
     assert.equal(f.severity, 'HIGH');
@@ -192,7 +197,8 @@ describe('full scan of the vulnerable fixture (CLI, --format json)', () => {
     assert.match(sch, /navigator\.modelContext\.registerTool/);
     assert.match(find(report, 'WMCP-POL-001').remediationSnippet, /Permissions-Policy: tools=\(self\)/);
     const anno = find(report, 'WMCP-AUTH-001', 'transferFunds').remediationSnippet;
-    assert.match(anno, /destructiveHint: true/);
+    assert.match(anno, /consequentialHint: true/);
+    assert.doesNotMatch(anno, /destructiveHint/);
     assert.match(anno, /"transferFunds"/);
     assert.match(find(report, 'WMCP-AUTH-002', 'transferFunds').remediationSnippet, /requestUserInteraction/);
     assert.match(find(report, 'WMCP-DECL-001', 'updateEmail').remediationSnippet, /csrf_token/);
@@ -208,7 +214,7 @@ describe('SARIF 2.1.0 + HTML output from one scan', () => {
     const out = path.join(tmp, 'report.sarif');
     const htmlOut = path.join(tmp, 'extra.html');
     const run = await runCli([
-      `${server.url}/vulnerable`, '--format', 'sarif', '--output', out, '--html-output', htmlOut, '--quiet', '--no-color',
+      `${server.url}/vulnerable`, '--active', '--format', 'sarif', '--output', out, '--html-output', htmlOut, '--quiet', '--no-color',
     ]);
     assert.equal(run.code, 0, run.stderr);
     sarif = JSON.parse(await readFile(out, 'utf8'));
@@ -285,7 +291,7 @@ describe('--format html', () => {
     assert.match(html, /WMCP-DECL-002/);
     assert.match(html, /Tool Overwrite \/ Clobbering Detection/);
     assert.match(html, /Permissions-Policy: tools=\(self\)/);
-    assert.match(html, /destructiveHint: true/);
+    assert.match(html, /consequentialHint: true/);
     assert.match(html, /additionalProperties&quot;: false/);
     // The hostile tool description must be inert text, never markup.
     assert.ok(html.includes('&lt;IMPORTANT&gt;'));
@@ -374,7 +380,8 @@ describe('--baseline', () => {
 
 describe('hardened fixture (false-positive guard)', () => {
   test('produces no MEDIUM+ findings across document/navigator/declarative tools', async () => {
-    const report = await scan({ url: `${server.url}/safe`, timeout: 15000 });
+    const report = await scan({ url: `${server.url}/safe`, timeout: 15000, active: true, allowStateChanges: true });
+    assert.ok(report.stats.payloadsExecuted > 20, 'the hardened tools must actually be exercised');
     assert.deepEqual(report.tools.map((t) => t.name).sort(), ['deleteNote', 'getWeather', 'subscribeNewsletter']);
     assert.deepEqual(
       Object.fromEntries(report.tools.map((t) => [t.name, t.api])),
@@ -418,5 +425,246 @@ describe('CLI behaviour', () => {
     for (const flag of ['--audit-only', '--baseline', '--fail-on', 'html']) assert.ok(h.stdout.includes(flag), `${flag} missing from help`);
     const v = await runCli(['--version']);
     assert.match(v.stdout.trim(), /^\d+\.\d+\.\d+$/);
+  });
+});
+
+describe('execution safety (security regression tests)', () => {
+  test('default scan is passive: no execute() calls and no server-side effects', async () => {
+    const before = { ...server.state };
+    const out = path.join(tmp, 'default.json');
+    const run = await runCli([`${server.url}/vulnerable`, '--format', 'json', '--output', out, '--quiet']);
+    assert.equal(run.code, 0, run.stderr);
+    const report = JSON.parse(await readFile(out, 'utf8'));
+    assert.equal(report.execution.mode, 'passive');
+    assert.equal(report.auditOnly, true);
+    assert.equal(report.stats.payloadsExecuted, 0);
+    assert.equal(report.execution.trace.length, 0);
+    assert.equal(server.state.transfers, before.transfers, 'transferFunds must not run by default');
+    assert.equal(server.state.markRead, before.markRead);
+    assert.equal(server.state.emailChanges, before.emailChanges);
+    assert.match(run.stdout, /Passive scan: tools were not executed/);
+  });
+
+  describe('--active (state changes not authorized)', () => {
+    let report;
+    let initial;
+    before(async () => {
+      initial = { ...server.state };
+      const out = path.join(tmp, 'active.json');
+      const run = await runCli([`${server.url}/vulnerable`, '--active', '--format', 'json', '--output', out, '--quiet']);
+      assert.equal(run.code, 0, run.stderr);
+      report = JSON.parse(await readFile(out, 'utf8'));
+    });
+
+    test('classifies every tool and skips consequential ones with a reason', () => {
+      const cls = Object.fromEntries(Object.entries(report.execution.classifications).map(([k, v]) => [k, v.riskClass]));
+      assert.equal(cls.transferFunds, 'consequential');
+      assert.equal(cls.updateEmail, 'consequential');
+      assert.equal(cls.getInbox, 'read-only');
+      assert.equal(cls.fetchExternalResource, 'unclassified');
+      const skipped = Object.fromEntries(report.execution.skippedTools.map((s) => [s.name, s.reason]));
+      assert.match(skipped.transferFunds, /consequential.*--allow-state-changes/);
+      assert.match(skipped.updateEmail, /never submitted/);
+      assert.ok(!report.execution.executedTools.includes('transferFunds'));
+      assert.ok(report.execution.executedTools.includes('searchNotes'));
+    });
+
+    test('no state-changing request reaches the server', () => {
+      assert.equal(server.state.transfers, initial.transfers, 'transferFunds must not run without --allow-state-changes');
+      assert.equal(server.state.markRead, initial.markRead, 'getInbox POST must be blocked');
+    });
+
+    test('a read-only tool that sends a POST is reported as WMCP-AUTH-004 with the blocked request as evidence', () => {
+      const f = find(report, 'WMCP-AUTH-004', 'getInbox');
+      assert.ok(f, 'WMCP-AUTH-004 not reported');
+      assert.equal(f.severity, 'HIGH');
+      assert.equal(f.confidence, 'firm');
+      assert.equal(f.evidenceType, 'browser-observation');
+      assert.match(f.evidence, /POST .*\/api\/inbox\/mark-read/);
+      assert.match(f.evidence, /server did not receive it/);
+      assert.ok(report.execution.blockedRequests.some((r) => r.tool === 'getInbox' && r.method === 'POST'));
+    });
+
+    test('still detects the browser-observable vulnerabilities of read-only/unclassified tools', () => {
+      for (const [rule, tool] of [['WMCP-XSS-001', 'searchNotes'], ['WMCP-DATA-001', 'getUserProfile'], ['WMCP-SSRF-001', 'fetchExternalResource']]) {
+        assert.ok(find(report, rule, tool), `${rule} on ${tool} missing`);
+      }
+    });
+
+    test('records a reproducible per-call trace', () => {
+      const t = report.execution.trace;
+      assert.equal(t.length, report.stats.payloadsExecuted);
+      assert.deepEqual(t.map((e) => e.seq), t.map((_, i) => i + 1));
+      assert.ok(t.every((e) => e.tool && e.caseId && e.payloadClass && typeof e.durationMs === 'number'));
+      assert.ok(t.some((e) => e.tool === 'getInbox' && e.blockedRequests > 0));
+    });
+  });
+
+  test('--allow-state-changes on a local host lets consequential tools run', async () => {
+    const before = server.state.transfers;
+    const report = await scan({ url: `${server.url}/vulnerable`, active: true, allowStateChanges: true, tools: ['transferFunds'] });
+    assert.ok(server.state.transfers > before, 'authorized consequential tool must execute');
+    assert.equal(report.execution.allowStateChanges, true);
+    assert.match(report.execution.stateChangeAuthorization, /local test host 127\.0\.0\.1/);
+    assert.deepEqual(report.execution.executedTools, ['transferFunds']);
+  });
+
+  test('unsafe flag combinations are refused before any browser starts (exit 2)', async () => {
+    const vuln = `${server.url}/vulnerable`;
+    const noActive = await runCli([vuln, '--allow-state-changes']);
+    assert.equal(noActive.code, 2);
+    assert.match(noActive.stderr, /--allow-state-changes requires --active/);
+    const both = await runCli([vuln, '--audit-only', '--active']);
+    assert.equal(both.code, 2);
+    assert.match(both.stderr, /--audit-only cannot be combined/);
+    const stray = await runCli([vuln, '--confirm-target', '127.0.0.1']);
+    assert.equal(stray.code, 2);
+  });
+});
+
+describe('current-spec API (document.modelContext) lifecycle', () => {
+  let report;
+  let pageView;
+  before(async () => {
+    report = await scan({ url: `${server.url}/spec` });
+    // Re-load in a plain browser to see what the page itself observed through the polyfill.
+    const { chromium } = require('playwright');
+    const { getHookScript } = require('../dist/index.js');
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await page.addInitScript({ content: getHookScript() });
+      await page.goto(`${server.url}/spec`);
+      await page.waitForTimeout(300);
+      pageView = await page.evaluate(() => window.__specResults);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test('polyfilled registerTool follows spec semantics', () => {
+    assert.deepEqual(pageView.outcomes, {
+      listOrders: 'resolved',
+      cancelOrder: 'resolved',
+      refundOrder: 'resolved',
+      duplicate: 'InvalidStateError',
+      badName: 'InvalidStateError',
+      insecureExposedTo: 'SecurityError',
+    });
+    assert.ok(pageView.toolchange >= 4, `expected toolchange events, got ${pageView.toolchange}`);
+  });
+
+  test('records registrations, rejections and AbortSignal unregistration in the lifecycle log', () => {
+    const kinds = report.lifecycle.map((e) => `${e.kind}:${e.name}`);
+    for (const k of ['registered:listOrders', 'registered:cancelOrder', 'registered:refundOrder', 'unregistered:cancelOrder']) {
+      assert.ok(kinds.includes(k), `${k} missing from ${kinds.join(' ')}`);
+    }
+    const rejected = report.lifecycle.filter((e) => e.kind === 'rejected');
+    assert.deepEqual(rejected.map((e) => `${e.name}:${e.error}`).sort(), ['bad name!:InvalidStateError', 'listOrders:InvalidStateError', 'shareOrder:SecurityError']);
+    assert.equal(report.lifecycle.find((e) => e.kind === 'unregistered').method, 'signal.abort');
+    // A rejected duplicate is not a successful overwrite.
+    assert.equal(report.clobberEvents.length, 0);
+  });
+
+  test('tools carry spec flavor and registration options', () => {
+    const t = Object.fromEntries(report.tools.map((x) => [x.name, x]));
+    assert.equal(t.listOrders.apiFlavor, 'spec');
+    assert.equal(t.cancelOrder.hasAbortSignal, true);
+    assert.equal(t.cancelOrder.unregistered, true);
+    assert.equal(t.listOrders.unregistered, false);
+  });
+
+  test('spec tools are judged by spec rules: consequentialHint, not requestUserInteraction', () => {
+    assert.ok(find(report, 'WMCP-AUTH-001', 'refundOrder'), 'unannotated refundOrder must get WMCP-AUTH-001');
+    assert.ok(!find(report, 'WMCP-AUTH-001', 'cancelOrder'), 'consequentialHint must satisfy WMCP-AUTH-001');
+    assert.ok(!report.findings.some((f) => f.ruleId === 'WMCP-AUTH-002'), 'WMCP-AUTH-002 is legacy-draft only');
+    assert.equal(report.execution.classifications.cancelOrder.riskClass, 'consequential');
+  });
+});
+
+describe('evidence model and markdown report', () => {
+  test('every finding has a stable ID, confidence, evidence type, origin and reproduction steps', async () => {
+    const [a, b] = await Promise.all([scan({ url: `${server.url}/vulnerable` }), scan({ url: `${server.url}/vulnerable` })]);
+    const origin = new URL(server.url).origin;
+    for (const f of a.findings) {
+      assert.match(f.id, new RegExp(`^${f.ruleId}-[0-9a-f]{10}$`));
+      assert.ok(['confirmed', 'firm', 'tentative'].includes(f.confidence), `${f.ruleId} confidence`);
+      assert.ok(['static-analysis', 'header-analysis', 'browser-observation', 'confirmed-impact'].includes(f.evidenceType));
+      assert.equal(f.origin, origin);
+      assert.ok(f.expected && f.impact, `${f.ruleId} lacks expected/impact`);
+      assert.equal(f.reproduction.mode, 'passive');
+      assert.ok(f.reproduction.steps.length >= 2);
+    }
+    assert.deepEqual(a.findings.map((f) => f.id).sort(), b.findings.map((f) => f.id).sort(), 'IDs must be stable across runs');
+    // Heuristic findings are never presented as confirmed.
+    assert.equal(find(a, 'WMCP-PI-001', 'fetchExternalResource').confidence, 'tentative');
+    assert.equal(find(a, 'WMCP-AUTH-001', 'transferFunds').confidence, 'tentative');
+  });
+
+  test('--format markdown writes a GitHub-flavoured report with evidence sections', async () => {
+    const out = path.join(tmp, 'report.md');
+    const run = await runCli([`${server.url}/vulnerable`, '--active', '--format', 'markdown', '--output', out, '--quiet']);
+    assert.equal(run.code, 0, run.stderr);
+    const md = await readFile(out, 'utf8');
+    assert.match(md, /^# WebMCP security report/);
+    assert.match(md, /\*\*Mode:\*\* active/);
+    assert.match(md, /### Critical: DOM XSS through tool input/);
+    assert.match(md, /\*\*Expected:\*\*/);
+    assert.match(md, /\*\*Reproduce\*\* \(active\)/);
+    assert.match(md, /## Not executed/);
+    assert.ok(!md.includes('sess_9f8e7d6c5b4a3210fedcba'), 'secrets must not appear in reports');
+  });
+});
+
+describe('hook over a native (browser-provided) document.modelContext', () => {
+  // Stock Chromium has no WebMCP implementation, so emulate one with spec semantics
+  // installed BEFORE the hook, as a browser would provide it.
+  const FAKE_NATIVE = `(() => {
+    const tools = new Map();
+    const mc = new EventTarget();
+    mc.registerTool = function (tool, options = {}) {
+      if (tools.has(tool.name)) return Promise.reject(new DOMException('duplicate', 'InvalidStateError'));
+      tools.set(tool.name, tool);
+      if (options.signal) options.signal.addEventListener('abort', () => tools.delete(tool.name));
+      return Promise.resolve(undefined);
+    };
+    mc.getTools = () => Promise.resolve([...tools.values()]);
+    Object.defineProperty(Document.prototype, 'modelContext', { get: () => mc, configurable: true });
+    window.__nativeTools = tools;
+  })();`;
+
+  test('records only what the native implementation accepted, and does not add legacy methods', async () => {
+    const { chromium } = require('playwright');
+    const { getHookScript } = require('../dist/index.js');
+    const browser = await chromium.launch();
+    try {
+      const context = await browser.newContext();
+      await context.addInitScript({ content: FAKE_NATIVE });
+      await context.addInitScript({ content: getHookScript() });
+      const page = await context.newPage();
+      await page.goto(`${server.url}/spec`);
+      await page.waitForTimeout(300);
+      const view = await page.evaluate(() => ({
+        native: window.__WEBMCP_FUZZ_REGISTRY__.nativeEntryPoints,
+        listed: window.__WEBMCP_FUZZ_LIST__().map((t) => `${t.name}:${t.apiFlavor}:${t.unregistered}`).sort(),
+        rejected: window.__WEBMCP_FUZZ_LIFECYCLE__().filter((e) => e.kind === 'rejected').map((e) => `${e.name}:${e.error}`),
+        nativeHas: [...window.__nativeTools.keys()].sort(),
+        legacyAdded: ['provideContext', 'clearContext', 'unregisterTool'].filter((m) => m in document.modelContext),
+        outcomes: window.__specResults.outcomes,
+      }));
+      assert.ok(view.native.includes('document.modelContext'));
+      // The page's own observations come from the native implementation, untouched by the hook.
+      assert.equal(view.outcomes.listOrders, 'resolved');
+      assert.equal(view.outcomes.duplicate, 'InvalidStateError');
+      assert.ok(view.listed.includes('listOrders:spec:false'));
+      assert.ok(view.listed.includes('cancelOrder:spec:true'), 'abort must be recorded as unregistration');
+      assert.ok(view.rejected.includes('listOrders:InvalidStateError'));
+      // The hook's view of active tools is exactly what the native implementation holds.
+      const activeInHook = view.listed.filter((x) => x.endsWith(':false')).map((x) => x.split(':')[0]).sort();
+      assert.deepEqual(activeInHook, view.nativeHas);
+      assert.deepEqual(view.legacyAdded, [], 'hook must not add legacy-draft methods to a native object');
+    } finally {
+      await browser.close();
+    }
   });
 });

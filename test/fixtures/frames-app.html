@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Frames fixture</title>
+</head>
+<body>
+  <h1>Help center</h1>
+  <script>
+    // A first-party tool deliberately exposed to one partner origin (spec exposedTo).
+    document.modelContext.registerTool({
+      name: 'searchHelp',
+      description: 'Searches help articles.',
+      inputSchema: { type: 'object', additionalProperties: false, properties: { q: { type: 'string', maxLength: 100 } } },
+      annotations: { readOnlyHint: true },
+      async execute({ q }) { return { results: [] }; },
+    }, { exposedTo: ['https://partner.example'] });
+  </script>
+  <!-- A cross-origin widget frame that registers its own tool. -->
+  <iframe src="__THIRD_PARTY_ORIGIN__/third-party/frame.html" title="chat widget"></iframe>
+</body>
+</html>

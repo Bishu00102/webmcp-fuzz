@@ -1,0 +1,57 @@
+# Example: scan every pull request with webmcp-fuzz.
+# Copy to .github/workflows/webmcp-pr-scan.yml and adapt the "Start the app" step.
+#
+# - Starts the app under test on the runner (local host, so --allow-state-changes
+#   is permitted without --confirm-target; it only touches the runner's own app).
+# - Runs an active scan with attack chains and test identities from the config file.
+# - Fails the PR on new HIGH+ findings only (baseline = report committed on main).
+# - Uploads SARIF to Code Scanning and the Markdown report to the job summary.
+name: WebMCP security scan (PR)
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  security-events: write   # upload SARIF
+
+jobs:
+  webmcp-fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start the app
+        run: |
+          npm ci
+          npm run build
+          (npm start > app.log 2>&1 &)
+          npx --yes wait-on http://localhost:3000 --timeout 60000
+
+      - name: Scan
+        id: scan
+        uses: Bishu00102/webmcp-fuzz@v1
+        env:
+          # Referenced from the config file as ${ALICE_SESSION} / ${BOB_SESSION}.
+          ALICE_SESSION: ${{ secrets.TEST_ALICE_SESSION }}
+          BOB_SESSION: ${{ secrets.TEST_BOB_SESSION }}
+        with:
+          config: .github/webmcp-fuzz.config.json   # url, active, allowStateChanges, chains, identities
+          baseline: .webmcp-baseline.json           # committed report from main; only new findings gate
+          compare: .webmcp-inventory.json           # committed report; flags changed tool metadata
+          fail-on: high
+          seed: '1'
+          html-output: webmcp-report.html
+
+      - name: Upload SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: webmcp-fuzz.sarif
+          category: webmcp-fuzz
+
+      - name: Keep the HTML report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: webmcp-report
+          path: webmcp-report.html

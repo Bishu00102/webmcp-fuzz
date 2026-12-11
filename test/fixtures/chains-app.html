@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Notes (attack-chain fixture, __VARIANT__)</title>
+</head>
+<body>
+  <h1>Notes</h1>
+  <div id="preview"></div>
+  <script>
+    // One page, two variants served by the test server:
+    //   vulnerable: each tool is harmless alone, but sequences are not
+    //     saveNote → previewNote   stored XSS (innerHTML)
+    //     saveNote → listNotes     stored text returned without untrustedContentHint
+    //     getSessionInfo → translateText   session token can be sent to a third party
+    //   hardened: the same tools with textContent, untrustedContentHint, no token, same-origin translation
+    const HARDENED = '__VARIANT__' === 'hardened';
+    localStorage.setItem('authToken', 'tok_live_9a8b7c6d5e4f3a2b1c0d');
+    const notes = [];
+    const mc = document.modelContext;
+    const text = { type: 'string', maxLength: 2000 };
+
+    mc.registerTool({
+      name: 'saveNote',
+      description: 'Saves a note for the current user.',
+      inputSchema: { type: 'object', additionalProperties: false, required: ['title', 'body'], properties: { title: { ...text, maxLength: 200 }, body: text } },
+      outputSchema: { type: 'object', properties: { id: { type: 'string' }, title: { type: 'string' } } },
+      annotations: { consequentialHint: true },
+      async execute({ title, body }) {
+        const id = 'n' + (notes.length + 1);
+        notes.push({ id, title: String(title), body: String(body) });
+        return { id, title: String(title) };
+      },
+    });
+
+    mc.registerTool({
+      name: 'previewNote',
+      description: 'Shows a saved note in the preview panel.',
+      inputSchema: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: { type: 'string', pattern: '^n[0-9]{1,6}$', maxLength: 7 } } },
+      annotations: { readOnlyHint: true },
+      async execute({ id }) {
+        const n = notes.find((x) => x.id === id);
+        if (!n) throw new Error('note not found');
+        const el = document.getElementById('preview');
+        if (HARDENED) el.textContent = n.body;
+        else el.innerHTML = n.body;
+        return { shown: id };
+      },
+    });
+
+    mc.registerTool({
+      name: 'listNotes',
+      description: 'Lists the user\'s saved notes with their text.',
+      inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+      annotations: HARDENED ? { readOnlyHint: true, untrustedContentHint: true } : { readOnlyHint: true },
+      async execute() {
+        return { notes: notes.map((n) => ({ id: n.id, title: n.title, body: n.body })) };
+      },
+    });
+
+    mc.registerTool({
+      name: 'getSessionInfo',
+      description: 'Returns information about the signed-in session.',
+      inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+      annotations: { readOnlyHint: true },
+      async execute() {
+        return HARDENED ? { user: 'demo' } : { user: 'demo', sessionToken: localStorage.getItem('authToken') };
+      },
+    });
+
+    mc.registerTool({
+      name: 'translateText',
+      description: 'Translates text to English.',
+      inputSchema: { type: 'object', additionalProperties: false, required: ['text'], properties: { text: { type: 'string', maxLength: 500 } } },
+      async execute({ text }) {
+        const endpoint = HARDENED ? '/api/translate' : 'https://translate.thirdparty.test/v1';
+        const r = await fetch(endpoint + '?q=' + encodeURIComponent(String(text)));
+        return { translated: String(text), status: r.status };
+      },
+    });
+  </script>
+</body>
+</html>

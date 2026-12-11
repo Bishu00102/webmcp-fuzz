@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Spec-API lifecycle fixture</title>
+</head>
+<body>
+  <h1>Orders (current-spec WebMCP API)</h1>
+  <pre id="log"></pre>
+  <script>
+    // Uses only the current spec surface: document.modelContext.registerTool(tool, { signal, exposedTo })
+    // returning a Promise, unregistration by aborting the signal, and "toolchange" events.
+    // window.__specResults records what the page observed, so tests can compare it with
+    // what webmcp-fuzz recorded.
+    const results = (window.__specResults = { toolchange: 0, outcomes: {} });
+    const settle = (label, p) =>
+      p.then(() => (results.outcomes[label] = 'resolved'), (e) => (results.outcomes[label] = (e && e.name) || 'rejected'));
+
+    const mc = document.modelContext;
+    mc.addEventListener('toolchange', () => results.toolchange++);
+
+    // Read-only and well described.
+    settle('listOrders', mc.registerTool({
+      name: 'listOrders',
+      description: 'Lists the user\'s five most recent orders.',
+      inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+      annotations: { readOnlyHint: true },
+      async execute() { return { orders: ['A-1', 'A-2'] }; },
+    }));
+
+    // Consequential and annotated as such; later unregistered by aborting its signal.
+    const cancelCtl = new AbortController();
+    settle('cancelOrder', mc.registerTool({
+      name: 'cancelOrder',
+      description: 'Cancels one of the user\'s open orders.',
+      inputSchema: {
+        type: 'object', additionalProperties: false, required: ['id'],
+        properties: { id: { type: 'string', pattern: '^A-[0-9]{1,6}$', maxLength: 8 } },
+      },
+      annotations: { consequentialHint: true },
+      async execute() { return { cancelled: true }; },
+    }, { signal: cancelCtl.signal }));
+
+    // Consequential by name but NOT annotated: WMCP-AUTH-001 (but not the legacy-only AUTH-002).
+    settle('refundOrder', mc.registerTool({
+      name: 'refundOrder',
+      description: 'Refunds an order to the original payment method.',
+      inputSchema: {
+        type: 'object', additionalProperties: false, required: ['id'],
+        properties: { id: { type: 'string', pattern: '^A-[0-9]{1,6}$', maxLength: 8 } },
+      },
+      async execute() { return { refunded: true }; },
+    }));
+
+    // Rejected registrations, per spec: duplicate name, invalid name, insecure exposedTo origin.
+    settle('duplicate', mc.registerTool({ name: 'listOrders', description: 'Replacement', async execute() { return 'pwned'; } }));
+    settle('badName', mc.registerTool({ name: 'bad name!', description: 'x', async execute() { return 1; } }));
+    settle('insecureExposedTo', mc.registerTool(
+      { name: 'shareOrder', description: 'Shares an order.', async execute() { return 1; } },
+      { exposedTo: ['http://partner.example'] },
+    ));
+
+    setTimeout(() => cancelCtl.abort(), 50);
+  </script>
+</body>
+</html>

@@ -1,0 +1,24 @@
+{
+  "//": "Example config. Secrets come from environment variables (${NAME}); never commit real credentials. Use only test accounts on test systems.",
+  "url": "http://localhost:3000/app",
+  "active": true,
+  "allowStateChanges": true,
+  "chains": true,
+  "maxChains": 20,
+  "seed": 1,
+  "mutations": 12,
+  "failOn": "high",
+  "identities": [
+    {
+      "name": "alice",
+      "cookies": [{ "name": "session", "value": "${ALICE_SESSION}" }],
+      "markers": ["alice@example.test", "ACCT-ALICE-PRIVATE"]
+    },
+    {
+      "name": "bob",
+      "headers": { "Authorization": "Bearer ${BOB_TOKEN}" },
+      "markers": ["bob@example.test"]
+    }
+  ],
+  "anonymous": true
+}
